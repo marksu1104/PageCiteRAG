@@ -204,7 +204,8 @@ All of these are meant for one local user, not as network-facing services.
 - Answers are graded by a local Gemma 3 27B judge (a different model family from the system under
   test) using the published SimpleQA, FineSurE and MiniCheck grading prompts. Each prompt was first
   checked against public human labels: correctness κ 0.66 (GPT-4: 0.64, NQ-301), summary key facts
-  κ 0.64 (REALSumm human SCUs), factual support balanced accuracy 0.78 (LLM-AggreFact).
+  κ 0.64 (REALSumm human SCUs), factual support balanced accuracy 0.78 with the FineSurE prompt
+  and 0.70 with the MiniCheck prompt used for citation support (LLM-AggreFact).
   A judge from another family (gpt-oss-120b) re-graded 376 rows, agreeing with Gemma 93% of the
   time (κ 0.84) and giving the same system ranking. There was no separate human grading.
 - Paired comparisons use 10,000 bootstrap resamples for 95% intervals. Failed runs count as wrong
