@@ -11,9 +11,10 @@ the PDF page with the quoted passage highlighted.*
 
 ## Highlights
 
-- **Answers you can check**: the model first copies the passages it will use; the program keeps
-  only quotations that match the stored source exactly. Each source marker in the answer shows the
-  page and the exact quoted text (TXT and Markdown sources also give line numbers).
+- **Answers you can check**: the model first copies the passages it will use, and the program
+  checks every copy against the stored source; a near copy counts only if each number and negation
+  matches. Each source marker in the answer shows the page and the stored text of that passage,
+  never the model's copy (TXT and Markdown sources also give line numbers).
 - **A free local 9B model matches GPT-4o-mini reading the whole document**: on 300 fresh
   questions, 77% correct versus 79% (no significant difference), with fewer wrong answers
   (5.7% versus 9.3%). When it answers, it is right 93% of the time, on par with GPT-6.1 Terra
@@ -79,6 +80,11 @@ was frozen. All answers are graded by the same judge.
   than cutting the document to fit (72% versus 61%).
 - Given the same evidence, 27B and GPT-6.1 Terra both reach 78%: the remaining gap comes from the
   answer writer preferring "not found" over guessing, not from model size.
+- Part of that gap was the quote check itself: answers were dropped when the model re-typed a
+  quote (swapped quotation marks, LaTeX written as symbols) or filed it under the wrong passage.
+  The check now accepts these. Re-checking the same model outputs on the same 300 questions,
+  correct answers rose from 77.3% to 79.3%, wrong answers from 5.7% to 6.0%, and answers whose
+  quoted passages support them from 94% to 96%.
 
 ### Individual tasks
 
@@ -210,9 +216,10 @@ All of these are meant for one local user, not as network-facing services.
   time (κ 0.84) and giving the same system ranking. There was no separate human grading.
 - Paired comparisons use 10,000 bootstrap resamples for 95% intervals. Failed runs count as wrong
   and are not rerun to improve the score.
-- Citation checking guarantees that each quotation exists verbatim in the stored source at the
-  stated location. Whether the answer is correct, and whether the quotation supports it, is
-  measured separately by the judge.
+- Citation checking guarantees that each displayed quotation is the stored source text at the
+  stated location; the model's own copy of a quote only shows that it read that passage. Whether
+  the answer is correct, and whether the quotation supports it, is measured separately by the
+  judge.
 
 ## Requirements and scope
 

@@ -1,12 +1,20 @@
 """Plain-text evidence-first prompting and deterministic draft conversion."""
 
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Literal
 
 from page_cite_rag.generation import ChatMessage
-from page_cite_rag.span_citations import SourceSpan, _normalized, quote_is_verbatim
+from page_cite_rag.span_citations import (
+    SourceSpan,
+    _normalized,
+    _to_simplified,
+    quote_is_verbatim,
+)
 
 QUOTE_FIRST_PROMPT_VERSION = "quote-first-answer/v4"
 QUOTE_FIRST_V3_PROMPT_VERSION = "quote-first-answer/v4-no-refusal"
@@ -339,18 +347,114 @@ def _deviation(deviations: list[dict], kind: str, count: int = 1) -> None:
     deviations.append({"type": kind, "count": count})
 
 
+# Quote alignment. A 9B model re-types quotes: it swaps quotation marks (the reply wraps each
+# quote in double quotes), renders LaTeX as symbols, adds [editorial brackets] or joins two
+# sentences of one passage. Development replies (QASPER held-out 285 and MuSiQue P2-4; none of
+# the Phase 4 suite) failed the exact check on 108 of 2,065 fragments, 68 of them only through
+# such re-typing. The check below still requires the quote to be in the cited passage: after
+# typography is ignored, sentence by sentence, or as a near copy (ALIGN_MIN_RATIO of a window
+# of the passage, at least ALIGN_MIN_CHARS long) that keeps the passage's numbers and
+# negations. Citations always show the stored passage text, never the model's copy.
+ALIGN_MIN_RATIO = 0.90
+ALIGN_MIN_CHARS = 20
+_QUOTE_MARKS = frozenset("\"'`´‘’‚‛“”„‟«»‹›「」『』­")
+_DASHES = dict.fromkeys(map(ord, "‐‑‒–—―−"), "-")
+_BRACKETED = re.compile(r"\[[^\[\]]*\]")
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])")
+_NUMBER = re.compile(r"\d+")
+_NEGATION = re.compile(
+    r"\b(?:not|no|never|none|nor|neither|cannot|without)\b|n't|[不沒没無无未非否別别]"
+)
+
+
+@lru_cache(maxsize=256)
+def _canonical(text: str) -> tuple[str, tuple[int, ...]]:
+    """Typography-insensitive form of text and the source index of each kept character."""
+    chars, index = [], []
+    convert = _to_simplified().convert
+    for position, char in enumerate(text):
+        for part in unicodedata.normalize("NFKD", convert(char)):
+            if unicodedata.combining(part) or part.isspace() or part in _QUOTE_MARKS:
+                continue
+            for folded in part.translate(_DASHES).casefold():
+                chars.append(folded)
+                index.append(position)
+    return "".join(chars), tuple(index)
+
+
+def _facts(text: str) -> tuple[set[str], int]:
+    plain = unicodedata.normalize("NFKC", text).casefold()
+    return set(_NUMBER.findall(plain)), len(_NEGATION.findall(plain))
+
+
+def _near_copy(needle: str, quote: str, source: str) -> bool:
+    """fuzzywuzzy's partial_ratio on difflib, plus the facts a near copy must keep."""
+    hay, index = _canonical(source)
+    if len(needle) < ALIGN_MIN_CHARS or len(needle) > len(hay):
+        return False
+    best, start = 0.0, 0
+    for block in SequenceMatcher(None, needle, hay, autojunk=False).get_matching_blocks():
+        begin = max(0, min(block.b - block.a, len(hay) - len(needle)))
+        ratio = SequenceMatcher(
+            None, needle, hay[begin : begin + len(needle)], autojunk=False
+        ).ratio()
+        if ratio > best:
+            best, start = ratio, begin
+    if best < ALIGN_MIN_RATIO:
+        return False
+    end = start + len(needle) - 1
+    margin = len(needle) // 5
+    window = source[index[start] : index[end] + 1]
+    wide = source[index[max(0, start - margin)] : index[min(len(hay) - 1, end + margin)] + 1]
+    numbers, negations = _facts(quote)
+    return numbers <= _facts(wide)[0] and negations in (_facts(window)[1], _facts(wide)[1])
+
+
+def quote_match(quote: str, source: str, *, near_copies: bool = True) -> str | None:
+    """How a quote matches its passage: "verbatim", an aligned kind, or None."""
+    if quote_is_verbatim(quote, source):
+        return "verbatim"
+    needle, hay = _canonical(quote)[0], _canonical(source)[0]
+    if len(needle) < 4:
+        return None
+    if needle in hay:
+        return "typographic"
+    bare = _canonical(_BRACKETED.sub("", quote))[0]
+    if len(bare) >= 4 and bare in hay:
+        return "editorial_brackets"
+    sentences = [part for part in _SENTENCE_END.split(quote) if len(_canonical(part)[0]) >= 4]
+    if len(sentences) > 1 and all(
+        quote_match(part, source, near_copies=near_copies) for part in sentences
+    ):
+        return "joined_sentences"
+    if near_copies and _near_copy(needle, quote, source):
+        return "near_copy"
+    return None
+
+
 def repair_source_ids(
     parse: QuoteFirstParse, spans: Mapping[str, SourceSpan]
 ) -> tuple[QuoteFirstParse, list[dict]]:
-    """Give a mistyped passage ID back to the one passage that holds its quote verbatim.
+    """Give a mistyped passage ID back to the one passage that holds its quote.
 
-    The model sometimes copies a quote exactly but writes an ID that is not in the context
-    (P2-3 probe: a sentence of [S35] quoted under [S25]); the whole answer was then dropped as
-    unverified. Only IDs absent from the context are repaired, and only when every substantial
-    fragment quoted under that ID is verbatim in the same single passage; the ID is then
-    replaced throughout the reply. A quote found in no passage or in several stays unverified.
+    The model sometimes copies a quote exactly but writes the wrong ID: one that is not in
+    the context (P2-3 probe: a sentence of [S35] quoted under [S25]) or another passage's ID
+    (15 development fragments). The whole answer was then dropped as unverified. An ID is
+    repaired only when none of its quotes match its own passage, and every substantial
+    fragment quoted under it is in the same single other passage (ignoring typography, not as
+    a near copy); the ID is then replaced throughout the reply. A quote found in no passage or
+    in several stays unverified.
     """
-    unknown = list(dict.fromkeys(sid for sid, _ in parse.evidence if sid not in spans))
+    unknown = [
+        sid
+        for sid in dict.fromkeys(sid for sid, _ in parse.evidence)
+        if sid not in spans
+        or not any(
+            all(quote_match(part, spans[sid].text) for part in parts if len(_normalized(part)) >= 4)
+            for source_id, parts in parse.evidence
+            if source_id == sid and any(len(_normalized(part)) >= 4 for part in parts)
+        )
+    ]
     mapping = {}
     for sid in unknown:
         fragments = [
@@ -365,7 +469,8 @@ def repair_source_ids(
         holders = [
             key
             for key, span in spans.items()
-            if all(quote_is_verbatim(part, span.text) for part in fragments)
+            if key != sid
+            and all(quote_match(part, span.text, near_copies=False) for part in fragments)
         ]
         if len(holders) == 1:
             mapping[sid] = holders[0]
@@ -396,11 +501,13 @@ def verify_quotes(
             _deviation(deviations, "quote_unknown_source")
             continue
         substantial = [part for part in fragments if len(_normalized(part)) >= 4]
-        if substantial and all(
-            quote_is_verbatim(part, spans[source_id].text) for part in substantial
-        ):
+        kinds = [quote_match(part, spans[source_id].text) for part in substantial]
+        if substantial and all(kinds):
             if source_id not in verified:
                 verified.append(source_id)
+            for kind in kinds:
+                if kind != "verbatim":
+                    _deviation(deviations, f"quote_aligned_{kind}")
         else:
             _deviation(deviations, "quote_unverified")
     return verified, deviations

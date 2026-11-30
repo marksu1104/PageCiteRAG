@@ -760,3 +760,98 @@ def test_workflow_keeps_an_answer_whose_quote_id_was_mistyped(setup, monkeypatch
     result = workflow.answer_from_context("Who was excluded?", blocks, language="en")
     assert result.status != "insufficient_evidence"
     assert {"type": "quote_source_id_repaired", "count": 1} in result.output_deviations
+
+
+PAPER = (
+    "Such a drawback is addressed by including “virtual” edges connecting nodes. "
+    "The removal of the retrieval module induces a $\\sim $15 point drop on FEVER Score. "
+    "The pruned encoder is not retrained after the first epoch. "
+    "We use 6 hidden layers, each with 512 hidden units."
+)
+
+
+@pytest.mark.parametrize(
+    "quote, kind",
+    [
+        (
+            "Such a drawback is addressed by including 'virtual' edges connecting nodes",
+            "typographic",
+        ),
+        ("The removal of the retrieval module [in Table 3] induces", "editorial_brackets"),
+        (
+            "Such a drawback is addressed by including “virtual” edges connecting nodes. "
+            "We use 6 hidden layers, each with 512 hidden units.",
+            "joined_sentences",
+        ),
+        (
+            "The removal of the retrieval module induces a ~15 point drop on FEVER Score",
+            "near_copy",
+        ),
+    ],
+)
+def test_retyped_quote_still_verifies_against_its_passage(quote, kind):
+    parsed = QuoteFirstParse((("S1", (quote,)),), "", ("x",), False, True)
+    assert verify_quotes(parsed, {"S1": _span(PAPER)}) == (
+        ["S1"],
+        [{"type": f"quote_aligned_{kind}", "count": 1}],
+    )
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "We use 2 hidden layers, each with 512 hidden units",  # a changed number
+        "The pruned encoder is retrained after the first epoch",  # a dropped negation
+        "drawback is fixed",  # too short to be a near copy
+        "Such drawbacks are addressed by adding virtual links between all nodes",  # paraphrase
+    ],
+)
+def test_quote_that_changes_the_passage_stays_unverified(quote):
+    parsed = QuoteFirstParse((("S1", (quote,)),), "", ("x",), False, True)
+    assert verify_quotes(parsed, {"S1": _span(PAPER)}) == (
+        [],
+        [{"type": "quote_unverified", "count": 1}],
+    )
+
+
+def test_quote_under_another_passages_id_is_moved_to_that_passage():
+    spans = {
+        "S1": _span("Inflation fell to 8.7% in April.", "1"),
+        "S2": _span("Net migration reached 606,000, with emigration at 557,000.", "2"),
+    }
+    wrong = parse_quote_first(
+        'Evidence:\n[S1] "with emigration at 557,000"\nAnswer: 557,000 people left [S1].'
+    )
+    repaired, deviations = repair_source_ids(wrong, spans)
+    assert repaired.evidence == (("S2", ("with emigration at 557,000",)),)
+    assert repaired.answer_lines == ("557,000 people left [S2].",)
+    assert deviations == [{"type": "quote_source_id_repaired", "count": 1}]
+    # An ID with any quote from its own passage was read; its other quote stays unverified.
+    read = parse_quote_first(
+        'Evidence:\n[S1] "Inflation fell to 8.7%"\n[S1] "with emigration at 557,000"\n'
+        "Answer: x [S1]."
+    )
+    assert repair_source_ids(read, spans) == (read, [])
+
+
+def test_workflow_answers_when_the_only_quote_was_retyped(setup, monkeypatch):
+    store, doc_id, blocks, retriever, model, _ = setup
+    workflow = document_workflow(
+        store, doc_id, retriever, model, model.config, writer="quote_first"
+    )
+
+    def generate(messages, response_model):
+        model.calls.append((messages, response_model))
+        output = (
+            'Evidence:\n[S1] "The result was not significant unless n＞64"\n'
+            "Reasoning: The passage gives the threshold.\n"
+            "Answer: Only when n is above 64 [S1]."
+        )
+        return GenerationResult(output, stats(), check_budget(messages, None, model.config))
+
+    monkeypatch.setattr(model, "generate", generate)
+    result = workflow.answer_from_context("When was it significant?", blocks, language="en")
+    assert result.status == "answered"
+    assert {"type": "quote_aligned_typographic", "count": 1} in result.output_deviations
+    # The citation shows the stored passage, not the model's re-typed copy.
+    assert result.claims[0].citations[0].quote == blocks[0].text
