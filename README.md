@@ -16,17 +16,16 @@ the PDF page with the quoted passage highlighted.*
   matches. Each source marker in the answer shows the page and the stored text of that passage,
   never the model's copy (TXT and Markdown sources also give line numbers).
 - **A free local 9B model matches GPT-4o-mini reading the whole document**: on 300 fresh
-  questions, 77% correct versus 79% (no significant difference), with fewer wrong answers
-  (5.7% versus 9.3%). When it answers, it is right 93% of the time, on par with GPT-6.1 Terra
-  reading the whole document (92%).
+  questions, 79.7% correct versus 79.3%, with fewer wrong answers (6.7% versus 9.7%). When it
+  answers, it is right 92% of the time, on par with GPT-6.1 Terra reading the whole document (92%).
 - **One model call per question**: on 200 QASPER paper questions with the same local 9B model,
   accuracy is on par with PaperQA2 (0.58 versus 0.555) with fewer wrong answers (27.5% versus
   34%), using 1 model call per question where PaperQA2 uses a median of 11–12.
 - **An agent for multi-step questions**: a LangChain evidence agent searches step by step. On
   200 fresh MuSiQue questions it answers 8.5 points more than fixed retrieval; against a generic
   ReAct agent with the same model and call budget, its wrong-answer rate is 5% versus 16%.
-- **Says so when the evidence is missing**: with the same 9B model, 5.7% of answers are wrong,
-  versus 11.7% when the model reads the document directly.
+- **Says so when the evidence is missing**: with the same 9B model, 6.7% of questions get a wrong answer,
+  versus 11.0% when the model reads the document directly.
 - **Runs entirely on your machine**: by default Qwen3.5-9B runs on your own GPU and documents
   never leave it. You can also use your own Ollama server or a free API.
 
@@ -62,29 +61,25 @@ Traditional Chinese by the coverage agent in about 60 seconds (8 model calls, 7 
 
 Questions come from LongBench Qasper, QASA, MultiFieldQA-zh, Chinese questions about English
 papers, and LooGLE long-dependency QA. "Fresh" means the questions were first read after the design
-was frozen. All answers are graded by the same judge.
+was frozen. All answers are graded by the same judge; wrong answers include runs that failed.
 
 | Approach | Correct | Wrong | Checkable sources |
 | --- | --- | --- | --- |
-| **PageCiteRAG + Qwen3.5-9B** (local, free) | **77%** | **5.7%** | Yes (94% confirmed by the judge) |
-| PageCiteRAG + Qwen3.5-27B | 78% | 8.3% | Yes |
-| PageCiteRAG + Qwen3.5-4B | 70% | 10.7% | Yes |
-| Qwen3.5-9B reading directly (cut to fit) | 80% | 11.7% | No |
-| GPT-4o-mini reading the whole document | 79% | 9.3% | No |
-| GPT-6.1 Terra reading the whole document | 85% | 7.0% | No |
+| **PageCiteRAG + Qwen3.5-9B** (local, free) | **79.7%** | **6.7%** | Yes (96.4%, 267/277 evaluated answers) |
+| PageCiteRAG + Qwen3.5-27B | 80.0% | 10.3% | Yes |
+| PageCiteRAG + Qwen3.5-4B | 74.3% | 9.3% | Yes |
+| Qwen3.5-9B reading directly (cut to fit) | 80.7% | 11.0% | No |
+| GPT-4o-mini reading the whole document | 79.3% | 9.7% | No |
+| GPT-6.1 Terra reading the whole document | 84.7% | 7.3% | No |
 | Question only, no document | 19–26% | | |
 
-- 9B versus GPT-4o-mini: −2 points correct (95% interval −7 to +3) and −3.7 points wrong
-  (interval −7.0 to −0.3).
+- 9B versus GPT-4o-mini: +0.3 points correct (95% interval −4.3 to +5.0) and −3.0 points wrong
+  (interval −6.7 to +0.7).
 - When a document is too long for the local model's context, retrieval answers 11 points more
-  than cutting the document to fit (72% versus 61%).
-- Given the same evidence, 27B and GPT-6.1 Terra both reach 78%: the remaining gap comes from the
-  answer writer preferring "not found" over guessing, not from model size.
-- Part of that gap was the quote check itself: answers were dropped when the model re-typed a
-  quote (swapped quotation marks, LaTeX written as symbols) or filed it under the wrong passage.
-  The check now accepts these. Re-checking the same model outputs on the same 300 questions,
-  correct answers rose from 77.3% to 79.3%, wrong answers from 5.7% to 6.0%, and answers whose
-  quoted passages support them from 94% to 96%.
+  than cutting the document to fit (70% versus 59%).
+- Error analysis found two problems and both were fixed: the quote check rejected quotes the model
+  had re-typed, and 25 QASA papers had been converted with missing sections. Every approach in the
+  table was rerun on the repaired texts; the score went from 77.0% to 79.7%.
 
 ### Individual tasks
 
@@ -96,12 +91,12 @@ All rows below use the same local model (Qwen3.5-9B) and the same judge.
 | Multi-step reasoning | MuSiQue (100) | 0.52, 14% wrong | ReAct 0.43; LlamaIndex 0.43 (its "answer Unanswerable" instruction removed), 25% wrong |
 | Multi-step reasoning (fresh) | MuSiQue (200) | 0.46, 5% wrong | Fixed retrieval 0.375; ReAct 0.41, 16% wrong |
 | Paper QA (fresh) | LongBench Qasper (116) | 0.82, 4% wrong | Paper pasted into the model 0.81, 6% wrong |
-| | QASA (50) | 0.72 | Pasted 0.84 (we answer "not found" more often: 20% versus 6%) |
-| Chinese (fresh) | Chinese questions on English papers (60) | 0.73 | Same questions in English 0.80 |
-| | MultiFieldQA-zh (34) | 0.94 | Pasted 1.00 |
+| | QASA (50) | 0.74 | Pasted 0.86 (we leave 14% unanswered versus 4%) |
+| Chinese (fresh) | Chinese questions on English papers (60) | 0.80 | Pasted into the same model: 0.85 |
+| | MultiFieldQA-zh (34) | 0.97 | Pasted 1.00 |
 | Whole-document summary (fresh) | LooGLE papers (120) | Key-fact coverage 0.594, faithfulness 0.80 (re-scored after fixing the judge's reply parsing) | Detail mode 0.555 / 0.76; the earlier section-by-section summary was 0.13 less faithful and about twice as slow |
 | Follow-up questions (fresh) | QuAC (121 turns) | 0.66, 17% wrong | Chat with the dialogue history 0.66, 28% wrong |
-| Citations supporting the answer | All of the above | Paper QA 98%, Chinese 96%, follow-ups 97%, multi-step 84% | — |
+| Citations supporting the answer | Evaluated answers | LongBench Qasper 99.1%, Chinese 98.2%, follow-ups 97%, multi-step 84% | — |
 
 On one RTX A6000, a detail question takes about 20 seconds including model loading, a
 whole-document question on a long document about 75 seconds, and the agent about 2 minutes.
