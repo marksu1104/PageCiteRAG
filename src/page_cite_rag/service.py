@@ -499,6 +499,8 @@ class DocumentService:
                 for unit in self.store.get_unit_summaries(self.config.document_id)
             ],
         }
+        if warnings := self.store.get_ingest_warnings(self.config.document_id):
+            report["warnings"] = list(warnings)
         if self._docling_source:
             from page_cite_rag.docling_document import load_bundle
 

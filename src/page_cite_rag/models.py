@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 MediaType = Literal["text/plain", "text/markdown", "application/pdf", "application/vnd.qasper+json"]
 DocumentStatus = Literal["ready", "partial", "no_text", "failed"]
@@ -120,6 +120,13 @@ class UnitSummary(BaseModel):
 
 
 class IngestResult(BaseModel):
+    _warnings: tuple[str, ...] = PrivateAttr(default=())
+
+    @property
+    def warnings(self) -> tuple[str, ...]:
+        """Content-integrity notices; kept outside the validation schema."""
+        return self._warnings
+
     document: DocumentRecord
     duplicate: bool
     empty_unit_indexes: tuple[int, ...] = ()

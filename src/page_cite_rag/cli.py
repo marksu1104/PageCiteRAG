@@ -107,8 +107,7 @@ def _run_ingest(args: argparse.Namespace) -> int:
                 block_factory=bundle.block_factory,
                 source_manifests=bundle.source_manifests(),
             )
-            print(json.dumps(result.model_dump(mode="json"), ensure_ascii=False, sort_keys=True))
-            return 1 if result.document.status == "failed" else 0
+            return _print_ingest_result(result)
         prepared = prepare_source(
             args.source,
             language=args.language,
@@ -135,7 +134,16 @@ def _run_ingest(args: argparse.Namespace) -> int:
         print(f"page-cite-rag: ingest failed: {exc}", file=sys.stderr)
         return 1
 
-    print(json.dumps(result.model_dump(mode="json"), ensure_ascii=False, sort_keys=True))
+    return _print_ingest_result(result)
+
+
+def _print_ingest_result(result) -> int:
+    report = result.model_dump(mode="json")
+    if result.warnings:
+        report["warnings"] = list(result.warnings)
+        for warning in result.warnings:
+            print(f"page-cite-rag: warning: {warning}", file=sys.stderr)
+    print(json.dumps(report, ensure_ascii=False, sort_keys=True))
     return 1 if result.document.status == "failed" else 0
 
 

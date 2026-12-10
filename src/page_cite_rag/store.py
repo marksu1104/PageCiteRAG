@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from bisect import bisect_right
 from contextlib import contextmanager
@@ -403,12 +404,12 @@ class SQLiteDocumentStore:
     ) -> IngestResult:
         rows = connection.execute(
             """
-            SELECT unit_index, status FROM document_units
+            SELECT unit_index, status, text FROM document_units
             WHERE document_id = ? ORDER BY unit_index
             """,
             (document.document_id,),
         ).fetchall()
-        return IngestResult(
+        result = IngestResult(
             document=document,
             duplicate=duplicate,
             empty_unit_indexes=tuple(
@@ -416,6 +417,33 @@ class SQLiteDocumentStore:
             ),
             error_unit_indexes=tuple(row["unit_index"] for row in rows if row["status"] == "error"),
         )
+        # Original units persist this diagnostic across duplicate imports. Never alter
+        # source text, parsing status, IDs, or blocks merely because it is short.
+        result._warnings = SQLiteDocumentStore._content_warnings(rows)
+        return result
+
+    @staticmethod
+    def _content_warnings(rows) -> tuple[str, ...]:
+        body_chars = sum(
+            len(re.sub(r"\s", "", line))
+            for row in rows
+            for line in row["text"].splitlines()
+            if not re.match(r"^\s{0,3}#{1,6}(?:\s|$)", line)
+        )
+        # Advisory only: short legitimate notes remain importable and unchanged.
+        if body_chars < 200:
+            return (
+                f"Document body is nearly empty ({body_chars} non-whitespace characters; "
+                "warning threshold 200). Check source conversion and completeness.",
+            )
+        return ()
+
+    def get_ingest_warnings(self, document_id: str) -> tuple[str, ...]:
+        with self._read_connection() as connection:
+            rows = connection.execute(
+                "SELECT text FROM document_units WHERE document_id = ?", (document_id,)
+            ).fetchall()
+        return self._content_warnings(rows)
 
     def get_document(self, document_id: str) -> DocumentRecord | None:
         with self._read_connection() as connection:

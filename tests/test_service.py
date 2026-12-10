@@ -226,6 +226,7 @@ def test_api_bound_document_source_openapi_and_remote_denial(prepared):
                 assert (await client.get("/health")).json()["model_loaded"] is False
                 document = await client.get("/v1/document")
                 assert document.json()["document"]["document_id"] == document_id
+                assert "nearly empty" in document.json()["warnings"][0]
                 first_page = await client.get("/v1/blocks", params={"limit": 1})
                 assert first_page.status_code == 200
                 assert first_page.json()["blocks"][0]["block_id"] == blocks[0].block_id
@@ -734,3 +735,11 @@ def test_service_records_resolved_mode_and_keeps_override_per_request(prepared):
         assert "router" not in default.trace.reading_trace
         with pytest.raises(ValueError, match="mode must be"):
             service.submit("ask", "question", mode="fixed")
+
+
+def test_document_api_metadata_exposes_import_warning(prepared):
+    service, _ = make_service(prepared)
+    report = service.document()
+    assert "nearly empty" in report["warnings"][0]
+    assert report["document"]["document_id"] == prepared[1]
+    service.shutdown()

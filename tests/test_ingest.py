@@ -523,3 +523,43 @@ def test_metadata_rejects_parser_mismatch(tmp_path) -> None:
                 "parser_name": "markdown",
             }
         )
+
+
+@pytest.mark.parametrize("text", ["# Only title\n", "\n\t ", "A short note."])
+def test_nearly_empty_import_warns_without_modifying_source(tmp_path, text, capsys):
+    import json
+
+    from page_cite_rag.cli import main
+    from page_cite_rag.ingest import prepare_source
+    from page_cite_rag.store import SQLiteDocumentStore
+
+    source = tmp_path / "sparse.md"
+    source.write_text(text)
+    database = tmp_path / "sparse.sqlite3"
+    assert main(["ingest", str(source), "--db", str(database)]) == 0
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert "nearly empty" in report["warnings"][0]
+    assert "warning:" in captured.err
+    store = SQLiteDocumentStore(database)
+    doc = report["document"]["document_id"]
+    assert source.read_text() == text
+    assert store.get_unit(doc, 1).text == (text if text.strip() else "")
+    prepared = prepare_source(source)
+    duplicate = store.ingest(prepared.document, prepared.iter_units())
+    assert duplicate.duplicate
+    assert list(duplicate.warnings) == report["warnings"]
+    assert store.get_ingest_warnings(doc) == duplicate.warnings
+
+
+def test_complete_body_does_not_warn(tmp_path):
+    from page_cite_rag.ingest import prepare_source
+    from page_cite_rag.store import SQLiteDocumentStore
+
+    source = tmp_path / "complete.md"
+    source.write_text("# Heading\n" + "A complete body with substantive content. " * 20)
+    prepared = prepare_source(source)
+    result = SQLiteDocumentStore(tmp_path / "complete.sqlite3").ingest(
+        prepared.document, prepared.iter_units()
+    )
+    assert result.warnings == ()
