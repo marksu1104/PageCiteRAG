@@ -202,18 +202,17 @@ All of these are meant for one local user, not as network-facing services.
 
 - Public, human-written datasets. Questions are frozen in advance and each fresh validation runs
   once.
-- Answers are graded by a local Gemma 3 27B judge (a different model family from the system under
-  test) using the published SimpleQA, FineSurE and MiniCheck grading prompts. Each prompt was first
-  checked against public human labels: correctness κ 0.66 (GPT-4: 0.64, NQ-301), summary key facts
-  κ 0.64 (REALSumm human SCUs), factual support balanced accuracy 0.78 with the FineSurE prompt
-  and 0.70 with the MiniCheck prompt used for citation support (LLM-AggreFact).
-  A judge from another family (gpt-oss-120b) re-graded 376 rows, agreeing with Gemma 93% of the
-  time (κ 0.84) and giving the same system ranking. There was no separate human grading.
-- Paired comparisons use 10,000 bootstrap resamples for 95% intervals. Failed runs count as wrong
-  and are not rerun to improve the score.
+- A local Gemma 3 27B judge (a different model family from the system) grades with the published
+  SimpleQA, FineSurE and MiniCheck prompts, each first checked against public human labels:
+  correctness κ 0.66 on NQ-301 (GPT-4: 0.64), summary key facts κ 0.64 on REALSumm, and factual
+  support balanced accuracy 0.78 (FineSurE prompt) and 0.70 (MiniCheck prompt, used for citation
+  support) on LLM-AggreFact. A gpt-oss-120b re-grade of 376 rows agreed with Gemma 93% of the time
+  (κ 0.84) with the same system ranking. There was no separate human grading.
+- Paired comparisons use 10,000 bootstrap resamples for 95% intervals. Model failures count as
+  wrong and are never retried; runs stopped by the machine, such as GPU heat protection, were rerun
+  unchanged (counting them as failures instead moves the 9B wrong-answer rate from 6.7% to 7.0%).
 - Citation checking guarantees that each displayed quotation is the stored source text at the
-  stated location; the model's own copy of a quote only shows that it read that passage. Whether
-  the answer is correct, and whether the quotation supports it, is measured separately by the
+  stated location; whether the answer is correct and supported by it is measured separately by the
   judge.
 
 ## Requirements and scope
