@@ -51,10 +51,17 @@ jobs:
           AUDIT_PROFILE: ${{ matrix.profile }}
         run: |
           requirements_file="$RUNNER_TEMP/requirements-${AUDIT_PROFILE}.txt"
+          # Temporary: orjson 3.13.0 is the latest release and has no fixed release for
+          # these advisories (published 2026-12-08 to 2026-12-10). It cannot be dropped:
+          # LangGraph imports it at startup. Our direct use (bm25s index files) serializes
+          # dicts, not the lists or nested arrays the overflows need, and loads str, not
+          # memoryview; the hash-collision issue could at most misroute retrieval on a
+          # crafted document. Upgrade orjson and delete this list once a fix is released.
+          ignored=(--ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406)
           if [ "$AUDIT_PROFILE" = ci ]; then
             uv -q export --locked --no-default-groups --group dev --group eval --extra api --extra gpu-embed --extra agent --extra mcp --no-emit-project --output-file "$requirements_file" >/dev/null
-            uv run --no-sync pip-audit --strict --disable-pip --require-hashes --requirement "$requirements_file"
+            uv run --no-sync pip-audit --strict --disable-pip --require-hashes "${ignored[@]}" --requirement "$requirements_file"
           else
             uv -q export --locked --no-default-groups --extra "$AUDIT_PROFILE" --no-emit-project --output-file "$requirements_file" >/dev/null
-            uv run --no-sync pip-audit --strict --disable-pip --require-hashes --vulnerability-service osv --requirement "$requirements_file"
+            uv run --no-sync pip-audit --strict --disable-pip --require-hashes --vulnerability-service osv "${ignored[@]}" --requirement "$requirements_file"
           fi
