@@ -661,6 +661,26 @@ def test_uncited_derived_answer_is_attributed_to_verified_evidence(spans):
     assert len(sources) == 2
 
 
+@pytest.mark.parametrize("items", ["1. A linear SVM\n2. A CNN", "- A linear SVM\n- A CNN"])
+def test_marker_after_a_lead_in_line_stays_on_that_line(items):
+    from page_cite_rag.quote_first import attribute_uncited_answer
+
+    parse = parse_quote_first(
+        'Evidence:\n[S1] "We compare a linear SVM and a CNN."\n'
+        "Reasoning: The models are a linear SVM and a CNN [S1].\n"
+        f"Answer:\nThe models are:  \n{items}"
+    )
+    attributed, _ = attribute_uncited_answer(parse, ["S1"], "general")
+    first, second = items.split("\n")
+    assert attributed.answer_text == f"The models are: [S1]  \n{first} [S1]\n{second} [S1]"
+    # The list number used to be split off as a claim of its own ("1.").
+    assert attributed.answer_lines == (
+        "The models are: [S1]",
+        "A linear SVM [S1]",
+        "A CNN [S1]",
+    )
+
+
 def test_longer_uncited_answer_cites_each_sentence_to_what_it_restates():
     from page_cite_rag.quote_first import attribute_uncited_answer
 

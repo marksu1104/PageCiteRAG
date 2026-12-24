@@ -170,10 +170,13 @@ def _answer_units(text: str) -> list[tuple[str, int, int]]:
             if bullet:
                 units.append((bullet[1].strip(), offset, offset + len(line.rstrip("\r\n"))))
             else:
+                # The line break is not part of a unit: a marker added after a line without
+                # final punctuation ("The models are:") would open the next line and break it.
+                body = line.rstrip()
                 start = 0
-                while start < len(line):
-                    match = boundary.search(line, start)
-                    end = match.end() if match else len(line)
+                while start < len(body):
+                    match = boundary.search(body, start)
+                    end = match.end() if match else len(body)
                     ids = trailing_ids.match(line, end)
                     if ids:
                         end = ids.end()
