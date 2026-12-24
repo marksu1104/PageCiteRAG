@@ -324,17 +324,23 @@ def quote_answer_sources(
     verified_ids: Sequence[str],
     spans: Mapping[str, SourceSpan],
 ) -> tuple[tuple[str, str, None], ...]:
+    """The verified quotes of a cut reply, as the passages of the call that answers from them.
+
+    A quote that verified only through alignment is the model's re-typing, so its whole stored
+    passage is handed over instead.
+    """
     sources = []
     for source_id in verified_ids:
+        passage = spans[source_id].text
         fragments = []
         for entry in parse.evidence:
             if entry[0] != source_id:
                 continue
             single = QuoteFirstParse((entry,), "", (), False, True)
             if verify_quotes(single, spans)[0]:
-                fragments.extend(
-                    part for part in entry[1] if quote_is_verbatim(part, spans[source_id].text)
-                )
+                fragments.extend(part for part in entry[1] if len(_normalized(part)) >= 4)
+        if not all(quote_is_verbatim(part, passage) for part in fragments):
+            fragments = [passage]
         sources.append((source_id, " … ".join(fragments), None))
     return tuple(sources)
 

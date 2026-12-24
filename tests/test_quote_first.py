@@ -11,6 +11,7 @@ from page_cite_rag.quote_first import (
     QUOTE_FIRST_PROMPT_VERSION,
     QuoteFirstParse,
     parse_quote_first,
+    quote_answer_sources,
     quote_first_draft,
     quote_first_explanation,
     quote_first_messages,
@@ -855,3 +856,52 @@ def test_workflow_answers_when_the_only_quote_was_retyped(setup, monkeypatch):
     assert {"type": "quote_aligned_typographic", "count": 1} in result.output_deviations
     # The citation shows the stored passage, not the model's re-typed copy.
     assert result.claims[0].citations[0].quote == blocks[0].text
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "Such a drawback is addressed by including 'virtual' edges connecting nodes",
+        "The removal of the retrieval module induces a ~15 point drop on FEVER Score",
+    ],
+)
+def test_retry_receives_the_stored_passage_when_a_verified_quote_was_retyped(quote):
+    parsed = parse_quote_first(f'Evidence:\n[S1] "{quote}"\nReasoning: x\nAnswer: x [S1].')
+    spans = {"S1": _span(PAPER)}
+    assert verify_quotes(parsed, spans)[0] == ["S1"]
+    assert quote_answer_sources(parsed, ["S1"], spans) == (("S1", PAPER, None),)
+
+
+def test_retry_receives_only_the_quotes_when_they_are_exact():
+    parsed = parse_quote_first(
+        'Evidence:\n[S1] "We use 6 hidden layers"\n[S1] "The pruned encoder is retrained"\n'
+        "Reasoning: x\nAnswer: x [S1]."
+    )
+    spans = {"S1": _span(PAPER)}
+    # The second line changes the passage: it is not evidence and is not handed over.
+    assert quote_answer_sources(parsed, ["S1"], spans) == (("S1", "We use 6 hidden layers", None),)
+
+
+def test_retry_after_the_output_limit_sees_the_passage_of_a_retyped_quote(setup, monkeypatch):
+    store, doc_id, blocks, retriever, model, _ = setup
+    truncated = (
+        'Evidence:\n[S1] "The result was not significant unless n＞64"\nReasoning: on and on'
+    )
+
+    def generate(messages, response_model):
+        model.calls.append((messages, response_model))
+        if len(model.calls) == 1:
+            raise _output_limit(truncated, model)
+        text = (
+            f'Evidence:\n[S1] "{blocks[0].text}"\nReasoning: It gives the threshold.\n'
+            "Answer: Only when n is above 64 [S1]."
+        )
+        return GenerationResult(text, stats(), check_budget(messages, None, model.config))
+
+    monkeypatch.setattr(model, "generate", generate)
+    workflow = document_workflow(
+        store, doc_id, retriever, model, model.config, writer="quote_first"
+    )
+    result = workflow.answer_from_context("When was it significant?", blocks, language="en")
+    assert result.status == "answered"
+    assert f"[S1] {blocks[0].text}" in model.calls[1][0][1].content
