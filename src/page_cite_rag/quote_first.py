@@ -2,7 +2,7 @@
 
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from functools import lru_cache
@@ -359,15 +359,16 @@ def _deviation(deviations: list[dict], kind: str, count: int = 1) -> None:
 # the Phase 4 suite) failed the exact check on 108 of 2,065 fragments, 68 of them only through
 # such re-typing. The check below still requires the quote to be in the cited passage: after
 # typography is ignored, sentence by sentence, or as a near copy (ALIGN_MIN_RATIO of a window
-# of the passage, at least ALIGN_MIN_CHARS long) that keeps the passage's numbers and
-# negations. Citations always show the stored passage text, never the model's copy.
+# of the passage, at least ALIGN_MIN_CHARS long) with each number and negation in its place.
+# Citations always show the stored passage text, never the model's copy.
 ALIGN_MIN_RATIO = 0.90
 ALIGN_MIN_CHARS = 20
 _QUOTE_MARKS = frozenset("\"'`´‘’‚‛“”„‟«»‹›「」『』­")
 _DASHES = dict.fromkeys(map(ord, "‐‑‒–—―−"), "-")
 _BRACKETED = re.compile(r"\[[^\[\]]*\]")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])")
-_NUMBER = re.compile(r"\d+")
+_TOKEN = re.compile(r"[㐀-鿿豈-﫿.!?。]|\d+|[^\W\d_㐀-鿿豈-﫿]+(?:'[^\W\d_]+)?")
+_TEX_COMMAND = re.compile(r"\\[a-z]+")
 _NEGATION = re.compile(
     r"\b(?:not|no|never|none|nor|neither|cannot|without)\b|n't|[不沒没無无未非否別别]"
 )
@@ -388,13 +389,33 @@ def _canonical(text: str) -> tuple[str, tuple[int, ...]]:
     return "".join(chars), tuple(index)
 
 
-def _facts(text: str) -> tuple[set[str], int]:
-    plain = unicodedata.normalize("NFKC", text).casefold()
-    return set(_NUMBER.findall(plain)), len(_NEGATION.findall(plain))
+def _keeps_facts(quote: str, passage: str) -> bool:
+    """Whether each number and negation of the quote is at its own place in the passage.
+
+    Both texts are aligned word by word. A number or negation of the quote was changed or added
+    unless it and a word next to it match. A negation of the passage without its counterpart was
+    dropped; a number the quote leaves out may be layout (a page number, a repeated formula).
+    TeX command names are skipped: a passage may store a formula as "256 × \\times 13".
+    """
+
+    def tokens(text: str) -> list[str]:
+        plain = _to_simplified().convert(unicodedata.normalize("NFKC", text)).casefold()
+        return _TOKEN.findall(_TEX_COMMAND.sub(" ", plain.replace("’", "'")))
+
+    said, stored = tokens(quote), tokens(passage)
+    *blocks, _ = SequenceMatcher(None, said, stored, autojunk=False).get_matching_blocks()
+    if not blocks:
+        return False
+    kept = {i for block in blocks if block.size > 1 for i in range(block.a, block.a + block.size)}
+    held = {j for block in blocks for j in range(block.b, block.b + block.size)}
+    copied = range(min(held), max(held))
+    return all(
+        i in kept for i, word in enumerate(said) if word.isdigit() or _NEGATION.search(word)
+    ) and all(j in held for j in copied if _NEGATION.search(stored[j]))
 
 
 def _near_copy(needle: str, quote: str, source: str) -> bool:
-    """fuzzywuzzy's partial_ratio on difflib, plus the facts a near copy must keep."""
+    """fuzzywuzzy's partial_ratio on difflib, with the numbers and negations unchanged."""
     hay, index = _canonical(source)
     if len(needle) < ALIGN_MIN_CHARS or len(needle) > len(hay):
         return False
@@ -410,10 +431,13 @@ def _near_copy(needle: str, quote: str, source: str) -> bool:
         return False
     end = start + len(needle) - 1
     margin = len(needle) // 5
-    window = source[index[start] : index[end] + 1]
-    wide = source[index[max(0, start - margin)] : index[min(len(hay) - 1, end + margin)] + 1]
-    numbers, negations = _facts(quote)
-    return numbers <= _facts(wide)[0] and negations in (_facts(window)[1], _facts(wide)[1])
+    return _keeps_facts(
+        quote, source[index[max(0, start - margin)] : index[min(len(hay) - 1, end + margin)] + 1]
+    )
+
+
+def _negated(parts: Iterable[str]) -> bool:
+    return any(_NEGATION.search(part.casefold()) for part in parts)
 
 
 def quote_match(quote: str, source: str, *, near_copies: bool = True) -> str | None:
@@ -426,11 +450,14 @@ def quote_match(quote: str, source: str, *, near_copies: bool = True) -> str | N
     if needle in hay:
         return "typographic"
     bare = _canonical(_BRACKETED.sub("", quote))[0]
-    if len(bare) >= 4 and bare in hay:
+    if len(bare) >= 4 and bare in hay and not _negated(_BRACKETED.findall(quote)):
         return "editorial_brackets"
-    sentences = [part for part in _SENTENCE_END.split(quote) if len(_canonical(part)[0]) >= 4]
-    if len(sentences) > 1 and all(
-        quote_match(part, source, near_copies=near_copies) for part in sentences
+    parts = _SENTENCE_END.split(quote)
+    sentences = [part for part in parts if len(_canonical(part)[0]) >= 4]
+    if (
+        len(sentences) > 1
+        and not _negated(part for part in parts if part not in sentences)
+        and all(quote_match(part, source, near_copies=near_copies) for part in sentences)
     ):
         return "joined_sentences"
     if near_copies and _near_copy(needle, quote, source):

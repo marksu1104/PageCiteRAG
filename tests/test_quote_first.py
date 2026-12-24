@@ -905,3 +905,71 @@ def test_retry_after_the_output_limit_sees_the_passage_of_a_retyped_quote(setup,
     result = workflow.answer_from_context("When was it significant?", blocks, language="en")
     assert result.status == "answered"
     assert f"[S1] {blocks[0].text}" in model.calls[1][0][1].content
+
+
+TRIAL_PAPER = (
+    "The trial enrolled 120 adults and 45 children over 12 weeks at 3 hospitals in two cities. "
+    "The treatment was not effective for the adults, and none of the children improved. "
+    "The dose was doubled after week 6 for the remaining participants of the second group."
+)
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("120 adults", "45 adults"),  # a number that is elsewhere in the passage
+        ("120 adults and 45 children", "45 adults and 120 children"),  # two numbers swapped
+        ("over 12 weeks", "over 3 weeks"),
+        ("The dose was doubled", "The dose was not doubled"),  # an added negation
+        ("was not effective", "was effective"),  # a dropped negation
+        ("none of the children", "the children"),
+        ("week 6 for", "week 7 for"),
+    ],
+)
+def test_near_copy_must_keep_each_number_and_negation_in_place(old, new):
+    retyped = TRIAL_PAPER.replace("participants of", "participants in")
+    assert old in retyped
+
+    def verified(quote):
+        parsed = QuoteFirstParse((("S1", (quote,)),), "", ("x",), False, True)
+        return verify_quotes(parsed, {"S1": _span(TRIAL_PAPER)})[0]
+
+    assert verified(retyped) == ["S1"]
+    assert verified(retyped.replace(old, new)) == []
+
+
+def test_near_copy_may_leave_out_numbers_that_are_layout():
+    source = TRIAL_PAPER.replace("over 12 weeks", "over 12 37 37\nweeks")
+    parsed = QuoteFirstParse((("S1", (TRIAL_PAPER,)),), "", ("x",), False, True)
+    assert verify_quotes(parsed, {"S1": _span(source)})[0] == ["S1"]
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "The dose was [not] doubled after week 6 for the remaining participants",
+        "No. The trial enrolled 120 adults and 45 children. The dose was doubled after week 6",
+    ],
+)
+def test_added_negation_is_not_an_editorial_note_or_a_skipped_fragment(quote):
+    parsed = QuoteFirstParse((("S1", (quote,)),), "", ("x",), False, True)
+    assert verify_quotes(parsed, {"S1": _span(TRIAL_PAPER)})[0] == []
+
+
+def test_near_copy_ends_before_the_negation_of_the_next_sentence():
+    source = "博丽的巫女的任务即是“博丽大结界的维持、管理”。不过，结界的存在只是为了维持平衡。"
+    quote = "博丽巫女的任务即是“博丽大结界的维持、管理”"
+    parsed = QuoteFirstParse((("S1", (quote,)),), "", ("x",), False, True)
+    assert verify_quotes(parsed, {"S1": _span(source)})[0] == ["S1"]
+
+
+@pytest.mark.parametrize(("size", "verified"), [("256 × 13 × 13", True), ("256 × 13 × 15", False)])
+def test_near_copy_keeps_numbers_of_a_formula_stored_twice(size, verified):
+    source = (
+        "The conv5 layer has size 256 × \\times 13 × \\times 13, which we depict as separate "
+        "grayscale images. Each of the small images contains activations in the same spatial "
+        "layout as the input data, and the images are simply tiled into a grid."
+    )
+    quote = source.replace("256 × \\times 13 × \\times 13", size)
+    parsed = QuoteFirstParse((("S1", (quote,)),), "", ("x",), False, True)
+    assert verify_quotes(parsed, {"S1": _span(source)})[0] == (["S1"] if verified else [])
