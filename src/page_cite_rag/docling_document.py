@@ -18,7 +18,7 @@ from pathlib import Path
 
 from page_cite_rag.docling_adapter import (
     ADAPTER_VERSION,
-    LEGACY_ADAPTER_VERSION,
+    ADAPTER_VERSIONS,
     DoclingSourceStore,
 )
 from page_cite_rag.docling_source import body_source_refs, is_layout_furniture, read_native_item
@@ -325,8 +325,8 @@ def bundle_from_native(
         source_name=source_name,
         page_count=page_count,
         source_order=included_order,
-        adapter_version=(
-            LEGACY_ADAPTER_VERSION if LEGACY_ADAPTER_VERSION in parser_version else ADAPTER_VERSION
+        adapter_version=next(
+            (version for version in ADAPTER_VERSIONS if version in parser_version), ADAPTER_VERSION
         ),
     )
     if any(not isinstance(entry.get("search_text"), str) for entry in chunks):

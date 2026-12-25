@@ -24,7 +24,49 @@ from page_cite_rag.retrieval_profile import FORMAL_RETRIEVAL
 from page_cite_rag.tokenize import LexicalTokenizer
 
 LEGACY_ADAPTER_VERSION = "docling-native-item-or-table/v2"
-ADAPTER_VERSION = "docling-native-item-or-table/v3"
+CELL_TABLE_ADAPTER_VERSION = "docling-native-item-or-table/v3"
+ADAPTER_VERSION = "docling-native-item-or-table/v4"
+ADAPTER_VERSIONS = (LEGACY_ADAPTER_VERSION, CELL_TABLE_ADAPTER_VERSION, ADAPTER_VERSION)
+
+
+def _table_rows(table: dict) -> str:
+    """The table as Markdown rows. A cell spanning several rows or columns is repeated in each."""
+    grid = [[""] * table["columns"] for _ in range(table["rows"])]
+    for cell in table["cells"]:
+        text = " ".join(cell["text"].split()).replace("|", "\\|")
+        for row in range(cell["row_start"], cell["row_end"]):
+            for column in range(cell["column_start"], cell["column_end"]):
+                grid[row][column] = " ".join(filter(None, (grid[row][column], text)))
+    headers = {
+        row
+        for cell in table["cells"]
+        if cell["column_header"]
+        for row in range(cell["row_start"], cell["row_end"])
+    }
+    # Only the header rows at the top; a later one is a section heading inside the table.
+    top = next((row for row in range(table["rows"]) if row not in headers), table["rows"])
+    rule = ["|" + " --- |" * table["columns"]] if any(map(any, grid[:top])) else []
+    lines = ["| " + " | ".join(row) + " |" if any(row) else "" for row in grid]
+    return "\n".join(filter(None, [*lines[:top], *rule, *lines[top:]]))
+
+
+def _table_cells(table: dict) -> str:
+    """The v2 and v3 text of a table: one line for each cell, with its coordinates."""
+    cells = sorted(
+        table["cells"],
+        key=lambda cell: (
+            cell["row_start"],
+            cell["column_start"],
+            cell["row_end"],
+            cell["column_end"],
+        ),
+    )
+    return "\n".join(
+        f"[rows {cell['row_start']}–{cell['row_end']}; "
+        f"columns {cell['column_start']}–{cell['column_end']}] {cell['text']}"
+        for cell in cells
+        if cell["text"].strip()
+    )
 
 
 @dataclass(frozen=True)
@@ -67,7 +109,7 @@ class DoclingSourceStore:
             or page_count < 1
         ):
             raise DoclingSourceError("invalid Docling comparison source")
-        if adapter_version not in (LEGACY_ADAPTER_VERSION, ADAPTER_VERSION):
+        if adapter_version not in ADAPTER_VERSIONS:
             raise DoclingSourceError("unknown native source adapter version")
         identity = json.dumps(
             [adapter_version, source_sha256, source_name, page_count, document, chunks],
@@ -123,9 +165,11 @@ class DoclingSourceStore:
                 "pages": source["pages"],
                 "regions": source["regions"],
                 "pdf_character_offsets": "unavailable",
-                "source_text_scope": "saved_table_cells_with_coordinates"
-                if source["table"] is not None
-                else "saved_native_item",
+                "source_text_scope": "saved_native_item"
+                if source["table"] is None
+                else "saved_table_rows"
+                if adapter_version == ADAPTER_VERSION
+                else "saved_table_cells_with_coordinates",
                 "cell": None,
                 "table": (
                     {
@@ -164,28 +208,15 @@ class DoclingSourceStore:
                 document,
                 ref,
                 page_count=page_count,
-                include_enumerated_marker=adapter_version == ADAPTER_VERSION,
+                include_enumerated_marker=adapter_version != LEGACY_ADAPTER_VERSION,
             )
             created = []
             if source["table"] is not None:
-                rows, columns = source["table"]["rows"], source["table"]["columns"]
-                lines = [f"Table ({rows} rows, {columns} columns)"]
-                for cell in sorted(
-                    source["table"]["cells"],
-                    key=lambda value: (
-                        value["row_start"],
-                        value["column_start"],
-                        value["row_end"],
-                        value["column_end"],
-                    ),
-                ):
-                    if cell["text"].strip():
-                        lines.append(
-                            f"[rows {cell['row_start']}–{cell['row_end']}; "
-                            f"columns {cell['column_start']}–{cell['column_end']}] {cell['text']}"
-                        )
-                if len(lines) > 1:
-                    created.append(add_block("\n".join(lines), ref=ref, source=source))
+                table = source["table"]
+                body = (_table_rows if adapter_version == ADAPTER_VERSION else _table_cells)(table)
+                if body:
+                    title = f"Table ({table['rows']} rows, {table['columns']} columns)"
+                    created.append(add_block(f"{title}\n{body}", ref=ref, source=source))
             elif source["saved_item_text"] is not None:
                 created.append(add_block(source["saved_item_text"], ref=ref, source=source))
             self._ref_blocks[ref] = tuple(created)

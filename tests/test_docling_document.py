@@ -216,7 +216,7 @@ def test_native_pdf_round_trip_preserves_source_scope_and_location(tmp_path, cap
     assert read_verified_source(reopened, bundle.metadata.document_id, block.block_id) == block
     location = saved.source.location_for(bundle.metadata.document_id, block.block_id)
     assert location["kind"] == "table"
-    assert location["source_text_scope"] == "saved_table_cells_with_coordinates"
+    assert location["source_text_scope"] == "saved_table_rows"
     assert location["table"]["cell_page_mapping"] == "unverified"
     assert location["pdf_character_offsets"] == "unavailable"
     workflow = AnswerWorkflow(

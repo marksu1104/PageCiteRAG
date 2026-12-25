@@ -88,13 +88,79 @@ def _store():
     )
 
 
+def _cell(text, rows, columns, header=False):
+    return {
+        "text": text,
+        "start_row_offset_idx": rows[0],
+        "end_row_offset_idx": rows[1],
+        "start_col_offset_idx": columns[0],
+        "end_col_offset_idx": columns[1],
+        "column_header": header,
+    }
+
+
+def _table_block(cells, rows, columns, **version):
+    document, chunks = _source()
+    document["tables"][0]["data"] = {"num_rows": rows, "num_cols": columns, "table_cells": cells}
+    store = DoclingSourceStore(
+        document, chunks, source_sha256="a" * 64, source_name="a.pdf", page_count=2, **version
+    )
+    return store.get_blocks(store.document_id)[1].text
+
+
+def test_table_rows_repeat_merged_cells_and_keep_every_cell():
+    cells = [
+        _cell("Affective\ntest", (0, 1), (1, 3), header=True),
+        _cell("Model", (1, 2), (0, 1), header=True),
+        _cell("P", (1, 2), (1, 2), header=True),
+        _cell("P|R", (1, 2), (2, 3), header=True),
+        _cell("anger", (2, 3), (0, 3), header=True),
+        _cell("B-M", (3, 4), (0, 1)),
+        _cell("0.50", (3, 4), (1, 2)),
+        _cell("ISE-M", (5, 6), (0, 1)),
+        _cell("0.35", (3, 6), (2, 3)),
+    ]
+    assert _table_block(cells, 6, 3).splitlines() == [
+        "Table (6 rows, 3 columns)",
+        "|  | Affective test | Affective test |",
+        "| Model | P | P\\|R |",
+        "| anger | anger | anger |",
+        "| --- | --- | --- |",
+        "| B-M | 0.50 | 0.35 |",
+        "|  |  | 0.35 |",
+        "| ISE-M |  | 0.35 |",
+    ]
+
+
+def test_a_header_inside_the_table_does_not_move_the_header_rule():
+    cells = [
+        _cell("Team", (0, 1), (0, 1), header=True),
+        _cell("F1", (0, 1), (1, 2), header=True),
+        _cell("ltuorp", (1, 2), (0, 1)),
+        _cell(".6323", (1, 2), (1, 2)),
+        _cell("FLC", (2, 3), (0, 2), header=True),
+        _cell("newspeak", (3, 4), (0, 1)),
+        _cell(".2488", (3, 4), (1, 2)),
+    ]
+    lines = _table_block(cells, 4, 2).splitlines()
+    assert lines[1:4] == ["| Team | F1 |", "| --- | --- |", "| ltuorp | .6323 |"]
+    assert lines[4:] == ["| FLC | FLC |", "| newspeak | .2488 |"]
+
+
+def test_documents_imported_before_table_rows_keep_their_saved_text():
+    cells = [_cell("Metric", (0, 1), (0, 1)), _cell("42", (0, 1), (1, 2))]
+    for version in ("docling-native-item-or-table/v2", "docling-native-item-or-table/v3"):
+        assert _table_block(cells, 1, 2, adapter_version=version) == (
+            "Table (1 rows, 2 columns)\n[rows 0–1; columns 0–1] Metric\n[rows 0–1; columns 1–2] 42"
+        )
+
+
 def test_virtual_units_are_native_items_or_structured_tables_not_pdf_offsets():
     store = _store()
     blocks = store.get_blocks(store.document_id)
     assert len(blocks) == 2
     assert blocks[0].text == "Only when the condition holds."
-    assert "Metric" in blocks[1].text and "42" in blocks[1].text
-    assert "columns 1–2" in blocks[1].text
+    assert blocks[1].text == "Table (1 rows, 2 columns)\n| Metric | 42 |"
     assert blocks[0].page_number is None
     assert blocks[1].page_number == 2
     assert store.chunk_block_ids == [tuple(block.block_id for block in blocks)]
