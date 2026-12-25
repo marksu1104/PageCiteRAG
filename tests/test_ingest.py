@@ -563,3 +563,29 @@ def test_complete_body_does_not_warn(tmp_path):
         prepared.document, prepared.iter_units()
     )
     assert result.warnings == ()
+
+
+def test_docling_log_lines_do_not_enter_the_ingest_json(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from page_cite_rag import docling_document
+
+    text = tmp_path / "paper.md"
+    text.write_text("# Paper\n\nOne passage.\n", encoding="utf-8")
+    prepared = prepare_source(text, language="en", usage_scope="test")
+
+    def convert_pdf(source, **options):
+        print("MatchingPostProcessor WARNING 1 of 116 pdf cells were dropped")
+        return SimpleNamespace(
+            metadata=prepared.document,
+            units=prepared.iter_units,
+            block_factory=prepared.block_factory,
+            source_manifests=dict,
+        )
+
+    monkeypatch.setattr(docling_document, "convert_pdf", convert_pdf)
+    source = tmp_path / "paper.pdf"
+    assert main(["ingest", str(source), "--db", str(tmp_path / "reading.sqlite3")]) == 0
+    output = capsys.readouterr()
+    assert json.loads(output.out)["document"]["status"] == "ready"
+    assert "MatchingPostProcessor" in output.err

@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import threading
 import time
+from contextlib import redirect_stdout
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Sequence
@@ -93,13 +94,15 @@ def _run_ingest(args: argparse.Namespace) -> int:
                     "Docling does not use pdfplumber spacing/order options; "
                     "pass --parser pdfplumber to use them"
                 )
-            bundle = convert_pdf(
-                args.source,
-                artifacts=args.docling_artifacts or DEFAULT_ARTIFACTS,
-                tokenizer_dir=args.tokenizer_dir or DEFAULT_MODEL_DIR,
-                language=args.language,
-                usage_scope=args.usage_scope,
-            )
+            # Docling's table model logs warnings to stdout, which carries this command's JSON.
+            with redirect_stdout(sys.stderr):
+                bundle = convert_pdf(
+                    args.source,
+                    artifacts=args.docling_artifacts or DEFAULT_ARTIFACTS,
+                    tokenizer_dir=args.tokenizer_dir or DEFAULT_MODEL_DIR,
+                    language=args.language,
+                    usage_scope=args.usage_scope,
+                )
             store = SQLiteDocumentStore(args.db)
             result = store.ingest(
                 bundle.metadata,
