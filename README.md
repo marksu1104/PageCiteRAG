@@ -18,9 +18,9 @@ the PDF page with the quoted passage highlighted.*
 - **A free local 9B model matches GPT-4o-mini reading the whole document**: on 300 fresh
   questions, 79.7% correct versus 79.3%, with fewer wrong answers (6.7% versus 9.7%). When it
   answers, it is right 92% of the time, on par with GPT-6.1 Terra reading the whole document (92%).
-- **One model call per question**: on 200 QASPER paper questions with the same local 9B model,
-  accuracy is on par with PaperQA2 (0.58 versus 0.555) with fewer wrong answers (27.5% versus
-  34%), using 1 model call per question where PaperQA2 uses a median of 11–12.
+- **Accurate with few model calls**: on 129 QASPER questions that the paper answers, with the same
+  local 9B model, 86% correct versus 78% for PaperQA2, using 2 model calls per question where
+  PaperQA2 uses a median of 12.
 - **An agent for multi-step questions**: a LangChain evidence agent searches step by step. On
   200 fresh MuSiQue questions it answers 8.5 points more than fixed retrieval; against a generic
   ReAct agent with the same model and call budget, its wrong-answer rate is 5% versus 16%.
@@ -87,7 +87,8 @@ All rows below use the same local model (Qwen3.5-9B) and the same judge.
 
 | Task | Dataset | PageCiteRAG | Comparison |
 | --- | --- | --- | --- |
-| Paper detail QA | QASPER (200) | 0.58 correct, 27.5% wrong, 1 model call | PaperQA2 0.555, 34% wrong, median 12 calls (with GPT-4o-mini for both: PaperQA2 0.62, ours 0.545) |
+| Paper detail QA | QASPER, questions the paper answers (129) | 0.86, 5% wrong, 2 model calls | PaperQA2 0.78, 7% wrong, median 12 calls (with GPT-4o-mini for both, an earlier version of PageCiteRAG: PaperQA2 0.75, ours 0.62) |
+| | QASPER, questions the paper does not answer (71) | Says so in 35% (counted by reading each reply, not by the judge) | PaperQA2 51% |
 | Multi-step reasoning | MuSiQue (100) | 0.52, 14% wrong | ReAct 0.43; LlamaIndex 0.43 (its "answer Unanswerable" instruction removed), 25% wrong |
 | Multi-step reasoning (fresh) | MuSiQue (200) | 0.46, 5% wrong | Fixed retrieval 0.375; ReAct 0.41, 16% wrong |
 | Paper QA (fresh) | LongBench Qasper (116) | 0.82, 4% wrong | Paper pasted into the model 0.81, 6% wrong |
