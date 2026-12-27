@@ -650,6 +650,44 @@ def test_page_furniture_is_excluded_from_recovery_and_source_blocks():
     ]
 
 
+def test_a_chunk_with_only_an_undecoded_formula_does_not_block_the_document():
+    region = [{"page_no": 1, "bbox": {"l": 1, "t": 8, "r": 9, "b": 6}}]
+    document = {
+        "texts": [
+            {"self_ref": "#/texts/0", "label": "text", "text": "The bound holds.", "prov": region},
+            {
+                "self_ref": "#/texts/1",
+                "label": "formula",
+                "text": "",
+                "orig": "a+b",
+                "prov": region,
+            },
+        ],
+        "body": {"children": [{"$ref": "#/texts/0"}, {"$ref": "#/texts/1"}]},
+    }
+    chunks = [
+        {
+            "chunk": {"text": text, "meta": {"doc_items": [{"self_ref": ref}]}},
+            "search_text": text,
+            "search_tokens": 3,
+        }
+        for ref, text in (
+            ("#/texts/0", "The bound holds."),
+            ("#/texts/1", "<!-- formula-not-decoded -->"),
+        )
+    ]
+    bundle = bundle_from_native(
+        document,
+        chunks,
+        source_sha256="d" * 64,
+        source_name="formula.pdf",
+        page_count=1,
+        parser_version="test-parser",
+    )
+    assert [block.text for block in bundle.blocks] == ["The bound holds."]
+    assert [entry["search_text"] for entry in bundle.chunks] == ["The bound holds."]
+
+
 def test_docling_staged_api_uses_formal_answer_and_native_source(tmp_path):
     from tests.test_answer_cli import FakeClient
 

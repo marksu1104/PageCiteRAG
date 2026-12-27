@@ -298,7 +298,10 @@ def bundle_from_native(
         furniture_refs = [ref for ref in refs if is_layout_furniture(document, ref)]
         if furniture_refs and len(furniture_refs) != len(refs):
             raise DoclingDocumentError("Docling merged page furniture with readable source items")
-        if not furniture_refs:
+        # A chunk can hold nothing but an undecoded formula: no text to search or cite.
+        items = [read_native_item(document, ref, page_count=page_count) for ref in refs]
+        readable = any(i["saved_item_text"] is not None or i["table"] is not None for i in items)
+        if not furniture_refs and readable:
             useful_chunks.append(entry)
     chunks = useful_chunks
     if not chunks:
