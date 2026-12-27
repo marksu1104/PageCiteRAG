@@ -1,6 +1,6 @@
 # PageCiteRAG
 
-Ask questions about a paper on your own computer, in English or Chinese. Every answer quotes the
+Ask questions about a paper on your own computer, in English or Chinese. Answers quote the
 original text, checked word for word by the program, with the page it came from.
 
 ![The browser reader: an answer with numbered sources on the left; clicking source 1 shows page 8 of the PDF with the quoted passage highlighted](assets/reader.png)
@@ -14,7 +14,9 @@ the PDF page with the quoted passage highlighted.*
 - **Answers you can check**: the model first copies the passages it will use, and the program
   checks every copy against the stored source; a near copy counts only if each number and negation
   matches. Each source marker in the answer shows the page and the stored text of that passage,
-  never the model's copy (TXT and Markdown sources also give line numbers).
+  never the model's copy (TXT and Markdown sources also give line numbers). If the
+  first reading finds no usable evidence, the program reads the passages once more and labels
+  that answer as not checked word for word.
 - **A free local 9B model matches GPT-4o-mini reading the whole document**: on 300 fresh
   questions, 79.7% correct versus 79.3%, with fewer wrong answers (6.7% versus 9.7%). When it
   answers, it is right 92% of the time, on par with GPT-6.1 Terra reading the whole document (92%).

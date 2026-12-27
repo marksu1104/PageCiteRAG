@@ -9,6 +9,7 @@ from page_cite_rag.full_answer import FullAnswerDraft, FullAnswerWorkflow
 from page_cite_rag.generation import GenerationResult, check_budget
 from page_cite_rag.quote_first import (
     QUOTE_FIRST_PROMPT_VERSION,
+    SECOND_LOOK_VERSION,
     QuoteFirstParse,
     parse_quote_first,
     quote_answer_sources,
@@ -16,6 +17,8 @@ from page_cite_rag.quote_first import (
     quote_first_explanation,
     quote_first_messages,
     repair_source_ids,
+    second_look_draft,
+    second_look_messages,
     verify_quotes,
 )
 from page_cite_rag.span_citations import SourceSpan
@@ -90,6 +93,27 @@ def test_evidence_without_reasoning():
     parsed = parse_quote_first('Evidence:\n[S1] "real quotation"\nAnswer: result')
     assert parsed.evidence == (("S1", ("real quotation",)),)
     assert parsed.reasoning == ""
+
+
+def test_second_look_messages_and_draft(spans):
+    system, user = second_look_messages("Q", "zh-Hant", (("S1", "text", None),))
+    assert system.content.endswith("Write in Traditional Chinese.")
+    assert (
+        user.content
+        == quote_first_messages("Q", "zh-Hant", "general", (("S1", "text", None),))[1].content
+    )
+    payload, parsed, ids, deviations = second_look_draft(
+        "Answer: The trial enrolled 120 adults [S1][S999].", spans, "zh-Hant"
+    )
+    assert payload["status"] == "answered"
+    assert ids == ["S1"]
+    assert payload["answer_claims"][0]["support"] == "limited_inference"
+    assert payload["answer_claims"][0]["inference_basis"] == "引文未逐字核對。"
+    assert payload["limitations"] == ("這個回答來自第二次閱讀，引文未逐字核對，請對照引用段落。",)
+    assert deviations == [{"type": "second_look_used", "count": 1}]
+    empty, _, ids, deviations = second_look_draft("No citation here.", spans, "en")
+    assert empty["status"] == "insufficient_evidence" and ids == []
+    assert deviations == [{"type": "second_look_no_source", "count": 1}]
 
 
 @pytest.mark.parametrize(
@@ -260,10 +284,22 @@ def test_workflow(setup, monkeypatch, answer_format, fabricated):
     result = workflow.answer_from_context("Who was excluded?", blocks, language="en")
     AnswerResult.model_validate_json(result.model_dump_json(), strict=True)
     assert result.prompt_version == QUOTE_FIRST_PROMPT_VERSION
-    if answer_format == "short_answer" or fabricated:
+    second_look = fabricated and answer_format == "general"
+    assert len(model.calls) == (2 if second_look else 1)
+    if answer_format == "short_answer":
         assert result.explanation is None
         assert result.explanation_sources == ()
-    if fabricated:
+    if second_look:
+        # The quotation fails, so the passages are read again and the answer says it is unchecked.
+        assert result.status == "answered"
+        assert set(result.claim_support) == {"limited_inference"}
+        assert any("not checked word for word" in text for text in result.limitations)
+        assert {d["type"] for d in result.output_deviations} == {
+            "quote_unverified",
+            "quote_first_no_verified_evidence",
+            "second_look_used",
+        }
+    elif fabricated:
         assert result.status == "insufficient_evidence"
         assert result.stop_reason == "model_insufficient_evidence"
         assert {d["type"] for d in result.output_deviations} == {
@@ -279,6 +315,133 @@ def test_workflow(setup, monkeypatch, answer_format, fabricated):
         )
     messages = model.calls[0][0]
     assert messages[0] == quote_first_messages("Who was excluded?", "en", answer_format, ())[0]
+
+
+@pytest.mark.parametrize(
+    "first, second, expected_calls, expected_status",
+    [
+        ("Answer: Unanswerable", "Answer: Adults were enrolled [S1].", 2, "answered"),
+        (
+            'Evidence:\n[S1] "fabricated quotation"\nAnswer: Unsupported [S1]',
+            "Adults were enrolled [S1].",
+            2,
+            "answered",
+        ),
+        (
+            "Answer: Unanswerable",
+            "Adults were enrolled without a source.",
+            2,
+            "insufficient_evidence",
+        ),
+        ("Answer: Unanswerable", "Adults were enrolled [S999].", 2, "insufficient_evidence"),
+        (
+            'Evidence:\n[S1] "Children were excluded."\nAnswer: Children were excluded. [S1]',
+            "ignored",
+            1,
+            "answered",
+        ),
+    ],
+)
+def test_second_look_workflow(setup, monkeypatch, first, second, expected_calls, expected_status):
+    store, doc_id, blocks, retriever, model, _ = setup
+    s1 = f"S{blocks[0].ordinal}"
+    first = first.replace("S1", s1)
+    second = second.replace("S1", s1)
+    replies = [first, second]
+
+    def generate(messages, response_model):
+        model.calls.append((messages, response_model))
+        return GenerationResult(replies.pop(0), stats(), check_budget(messages, None, model.config))
+
+    monkeypatch.setattr(model, "generate", generate)
+    workflow = document_workflow(
+        store, doc_id, retriever, model, model.config, writer="quote_first"
+    )
+    result = workflow.answer_from_context("Who was enrolled?", blocks, language="en")
+    assert result.status == expected_status
+    assert len(model.calls) == expected_calls
+    assert [step["step"] for step in result.writer_steps] == (
+        ["answer", "second_look"] if expected_calls == 2 else []
+    )
+    if expected_status == "answered" and expected_calls == 2:
+        assert any("second reading" in limitation for limitation in result.limitations)
+
+
+@pytest.mark.parametrize(
+    "answer_format, writer", [("short_answer", "quote_first"), ("general", "structured")]
+)
+def test_second_look_does_not_change_other_writers(setup, monkeypatch, answer_format, writer):
+    store, doc_id, blocks, retriever, model, _ = setup
+
+    def generate(messages, response_model):
+        model.calls.append((messages, response_model))
+        if writer == "quote_first":
+            value = "Answer: Unanswerable"
+        else:
+            value = (
+                '{"status":"insufficient_evidence","answer_claims":[],"detail_claims":[],'
+                '"limitations":[]}'
+            )
+            value = response_model.model_validate_json(value)
+        schema = response_model.model_json_schema() if response_model is not None else None
+        return GenerationResult(value, stats(), check_budget(messages, schema, model.config))
+
+    monkeypatch.setattr(model, "generate", generate)
+    workflow = document_workflow(
+        store, doc_id, retriever, model, model.config, writer=writer, answer_format=answer_format
+    )
+    result = workflow.answer_from_context("Who?", blocks, language="en")
+    assert result.status == "insufficient_evidence"
+    assert len(model.calls) == 1
+
+
+def test_second_look_output_limit_keeps_first_result(setup, monkeypatch):
+    store, doc_id, blocks, retriever, model, _ = setup
+    calls = 0
+
+    def generate(messages, response_model):
+        nonlocal calls
+        calls += 1
+        model.calls.append((messages, response_model))
+        if calls == 1:
+            return GenerationResult(
+                "Answer: Unanswerable", stats(), check_budget(messages, None, model.config)
+            )
+        raise _output_limit(None, model)
+
+    monkeypatch.setattr(model, "generate", generate)
+    workflow = document_workflow(
+        store, doc_id, retriever, model, model.config, writer="quote_first"
+    )
+    result = workflow.answer_from_context("Who?", blocks, language="en")
+    assert result.status == "insufficient_evidence"
+    assert len(model.calls) == 2
+    assert [step["step"] for step in result.writer_steps] == ["answer", "second_look"]
+    assert {item["type"] for item in result.output_deviations} >= {"second_look_failed"}
+
+
+def test_truncated_answer_can_trigger_second_look(setup, monkeypatch):
+    store, doc_id, blocks, retriever, model, _ = setup
+    s1 = f"S{blocks[0].ordinal}"
+
+    def generate(messages, response_model):
+        model.calls.append((messages, response_model))
+        call = len(model.calls)
+        text = "Answer: Unanswerable" if call == 2 else f"A limited answer [S{s1[1:]}]."
+        if call == 1:
+            raise _output_limit(
+                f'Evidence:\n[{s1}] "Children were excluded."\nReasoning: cut', model
+            )
+        return GenerationResult(text, stats(), check_budget(messages, None, model.config))
+
+    monkeypatch.setattr(model, "generate", generate)
+    workflow = document_workflow(
+        store, doc_id, retriever, model, model.config, writer="quote_first"
+    )
+    result = workflow.answer_from_context("Who?", blocks, language="en")
+    assert result.status == "answered"
+    assert len(model.calls) == 3
+    assert [step["step"] for step in result.writer_steps] == ["truncated", "answer", "second_look"]
 
 
 def test_writer_rejections(setup):
@@ -453,7 +616,55 @@ def test_output_limit_without_verified_quotes_still_fails(setup, monkeypatch, ra
     )
     with pytest.raises(OutputValidationError):
         workflow.answer_from_context("Who was excluded?", blocks, language="en")
-    assert len(model.calls) == 1
+    assert len(model.calls) == 2  # The second look overran as well.
+    with pytest.raises(OutputValidationError):
+        workflow.answer_from_context("Who was excluded?", blocks, language="en", second_look=False)
+    assert len(model.calls) == 3
+
+
+@pytest.mark.parametrize("cited", [True, False])
+def test_second_look_after_the_output_limit_without_verified_quotes(setup, monkeypatch, cited):
+    from page_cite_rag.generation import OutputValidationError
+
+    store, doc_id, blocks, retriever, model, _ = setup
+    mark = f" [S{blocks[0].ordinal}]" if cited else ""
+
+    def generate(messages, response_model):
+        model.calls.append((messages, response_model))
+        if len(model.calls) == 1:
+            raise _output_limit('Evidence:\n[S998] "invented"\nReasoning: x', model)
+        output = f"Children were excluded{mark}."
+        return GenerationResult(output, stats(), check_budget(messages, None, model.config))
+
+    monkeypatch.setattr(model, "generate", generate)
+    workflow = document_workflow(
+        store, doc_id, retriever, model, model.config, writer="quote_first"
+    )
+    if not cited:
+        with pytest.raises(OutputValidationError):
+            workflow.answer_from_context("Who was excluded?", blocks, language="en")
+        return
+    result = workflow.answer_from_context("Who was excluded?", blocks, language="en")
+    assert result.status == "answered" and "Children were excluded" in result.explanation
+    assert [s["step"] for s in result.writer_steps] == ["truncated", "second_look"]
+    assert result.writer_steps[1]["prompt_version"] == SECOND_LOOK_VERSION
+    assert {"type": "quote_first_output_limit", "count": 1} in result.output_deviations
+
+
+def test_second_look_can_be_turned_off(setup, monkeypatch):
+    store, doc_id, blocks, retriever, model, _ = setup
+
+    def generate(messages, response_model):
+        model.calls.append((messages, response_model))
+        output = "Evidence:\nReasoning: nothing.\nAnswer: Unanswerable"
+        return GenerationResult(output, stats(), check_budget(messages, None, model.config))
+
+    monkeypatch.setattr(model, "generate", generate)
+    workflow = document_workflow(
+        store, doc_id, retriever, model, model.config, writer="quote_first"
+    )
+    result = workflow.answer_from_context("Who?", blocks, language="en", second_look=False)
+    assert result.status == "insufficient_evidence" and len(model.calls) == 1
 
 
 def test_structured_writer_still_fails_on_output_limit(setup, monkeypatch):

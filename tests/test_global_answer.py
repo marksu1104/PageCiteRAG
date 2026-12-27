@@ -78,8 +78,12 @@ class Workflow:
         limit = self.budget_blocks or len(blocks)
         return tuple(blocks[:limit]), (), (), None
 
-    def answer_from_context(self, question, blocks, *, language, search_findings=()):
+    def answer_from_context(
+        self, question, blocks, *, language, search_findings=(), second_look=True
+    ):
         self.calls.append((question, [b.ordinal for b in blocks], list(search_findings)))
+        # A section without the answer is ordinary; only the final answer is read twice.
+        assert second_look == (self.fits or question.startswith("Q?"))
         if self.fits or question.startswith("Q?"):
             return Result("answered", (Claim("final", (Citation(blocks[0].block_id),)),))
         first = blocks[0]
@@ -130,7 +134,9 @@ def test_chinese_map_question_and_no_points_case():
     blocks = [block(i) for i in range(1, 41)]
 
     class Refusing(Workflow):
-        def answer_from_context(self, question, blocks, *, language, search_findings=()):
+        def answer_from_context(
+            self, question, blocks, *, language, search_findings=(), second_look=True
+        ):
             self.calls.append((question, [b.ordinal for b in blocks], []))
             return Result("insufficient_evidence")
 
@@ -175,11 +181,17 @@ def test_a_failed_section_is_skipped_not_fatal():
     blocks = [block(i) for i in range(1, 41)]
 
     class OneFails(Workflow):
-        def answer_from_context(self, question, blocks, *, language, search_findings=()):
+        def answer_from_context(
+            self, question, blocks, *, language, search_findings=(), second_look=True
+        ):
             if question.startswith("Using only") and blocks[0].ordinal == 1:
                 raise ContextBudgetError("section too long")
             return super().answer_from_context(
-                question, blocks, language=language, search_findings=search_findings
+                question,
+                blocks,
+                language=language,
+                search_findings=search_findings,
+                second_look=second_look,
             )
 
     answer = ga.answer_global(OneFails(blocks), "Q? contributions", language="en")
@@ -188,7 +200,9 @@ def test_a_failed_section_is_skipped_not_fatal():
     assert answer.trace["route"] == "map_reduce" and answer.result.status == "answered"
 
     class Timeout(Workflow):
-        def answer_from_context(self, question, blocks, *, language, search_findings=()):
+        def answer_from_context(
+            self, question, blocks, *, language, search_findings=(), second_look=True
+        ):
             raise ModelTimeoutError("deadline")
 
     import pytest
@@ -197,7 +211,9 @@ def test_a_failed_section_is_skipped_not_fatal():
         ga.answer_global(Timeout(blocks), "Q? contributions", language="en")
 
     class AllFail(Workflow):
-        def answer_from_context(self, question, blocks, *, language, search_findings=()):
+        def answer_from_context(
+            self, question, blocks, *, language, search_findings=(), second_look=True
+        ):
             raise ContextBudgetError("too long")
 
     with pytest.raises(ContextBudgetError):

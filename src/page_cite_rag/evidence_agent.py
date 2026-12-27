@@ -796,6 +796,7 @@ def run_evidence_agent(
         [state.blocks[identifier] for identifier in handoff],
         language=language,
         search_steps=steps,
+        second_look=False,  # The agent's wrong-answer rate was measured without it.
         **(
             {"search_findings": [(f["fact"], f["passage_id"]) for f in state.findings]}
             if handoff_findings

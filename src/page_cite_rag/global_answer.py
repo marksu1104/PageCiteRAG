@@ -172,7 +172,10 @@ def answer_global(workflow, question: str, *, language: str = "auto") -> GlobalA
                 break
         started = time.monotonic()
         try:
-            result = workflow.answer_from_context(map_question, section, language=language)
+            # Most sections lack the answer; only the final answer gets a second look.
+            result = workflow.answer_from_context(
+                map_question, section, language=language, second_look=False
+            )
         except (OutputValidationError, ContextBudgetError) as exc:
             last_error = exc
             # One section's over-long or unparsable reply drops that section's points only;

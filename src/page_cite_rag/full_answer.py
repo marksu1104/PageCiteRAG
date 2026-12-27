@@ -30,6 +30,7 @@ from page_cite_rag.generation import (
     GenerationResult,
     GenerationStats,
     OutputFailureAccounting,
+    OutputValidationError,
     PromptBudget,
     budget_for_model,
 )
@@ -37,7 +38,9 @@ from page_cite_rag.models import Block
 from page_cite_rag.quote_first import (
     QUOTE_FIRST_PROMPT_VERSION,
     QUOTE_FIRST_V3_PROMPT_VERSION,
+    SECOND_LOOK_VERSION,
     QuoteFirstParse,
+    _deviation,
     attribute_uncited_answer,
     parse_quote_first,
     parse_truncated_evidence,
@@ -46,6 +49,8 @@ from page_cite_rag.quote_first import (
     quote_first_explanation,
     quote_first_messages,
     repair_source_ids,
+    second_look_draft,
+    second_look_messages,
     verify_quotes,
 )
 from page_cite_rag.reading_plan import ReadingPlan, RequirementCoverage
@@ -369,6 +374,8 @@ class _TruncatedReply:
     verified_ids: tuple[str, ...]
     deviations: tuple[dict, ...]
     accounting: OutputFailureAccounting
+    # The original failure, raised again when neither the quotes nor a second look give an answer.
+    error: OutputValidationError | None = None
 
 
 @dataclass(frozen=True)
@@ -711,6 +718,7 @@ class FullAnswerWorkflow(AnswerWorkflow):
         self._search_findings: tuple[tuple[str, str], ...] = ()
         self.writer = writer
         self._search_steps: tuple[str, ...] = ()
+        self._second_look = True
         self.answer_format = answer_format
         self._navigation_handoff: dict | None = None
         self._reading_plan: list[dict[str, object]] | None = None
@@ -800,8 +808,13 @@ class FullAnswerWorkflow(AnswerWorkflow):
         after_generation: Callable[[GenerationStats], None] | None = None,
         search_steps: Sequence[str] = (),
         search_findings: Sequence[tuple[str, str]] = (),
+        second_look: bool = True,
     ) -> AnswerResult:
-        """Pass bounded, unverified search hints only to the quote-first writer."""
+        """Pass bounded, unverified search hints only to the quote-first writer.
+
+        second_look=False keeps "insufficient evidence" as the final word, for callers where
+        that is an ordinary outcome (one section of a long document) or was measured that way.
+        """
         if isinstance(search_steps, (str, bytes)) or not isinstance(search_steps, Sequence):
             raise ValueError("search steps must be a sequence of queries")
         if len(search_steps) > 16 or any(
@@ -831,6 +844,7 @@ class FullAnswerWorkflow(AnswerWorkflow):
         writer = copy(self)
         writer._search_findings = tuple((fact, pid) for fact, pid in search_findings)
         writer._search_steps = tuple(search_steps)
+        writer._second_look = second_look
         return super(FullAnswerWorkflow, writer).answer_from_context(
             question,
             blocks,
@@ -1365,12 +1379,7 @@ class FullAnswerWorkflow(AnswerWorkflow):
         context_groups: Sequence[SearchContextGroup],
     ) -> tuple[ChatMessage, ...]:
         if self.writer == "quote_first":
-            ordinals = {block.block_id: block.ordinal for block in blocks}
-            spans = _spans(blocks)
-            sources = tuple(
-                (sid, span.text, self._section_titles.get(ordinals[span.block_id]))
-                for sid, span in spans.items()
-            )
+            spans, sources, findings = self._quote_first_context(blocks)
             return quote_first_messages(
                 question,
                 language,
@@ -1378,7 +1387,7 @@ class FullAnswerWorkflow(AnswerWorkflow):
                 sources,
                 search_steps=self._search_steps,
                 prompt_revision=self.quote_first_revision,
-                search_findings=self._findings_for_spans(blocks, spans),
+                search_findings=findings,
             )
         messages = self._messages(
             question,
@@ -1456,6 +1465,15 @@ class FullAnswerWorkflow(AnswerWorkflow):
                 ),
             ),
         )
+
+    def _quote_first_context(self, blocks):
+        ordinals = {block.block_id: block.ordinal for block in blocks}
+        spans = _spans(blocks)
+        sources = tuple(
+            (sid, span.text, self._section_titles.get(ordinals[span.block_id]))
+            for sid, span in spans.items()
+        )
+        return spans, sources, self._findings_for_spans(blocks, spans)
 
     def evidence_first_preflight(
         self,
@@ -1810,9 +1828,11 @@ class FullAnswerWorkflow(AnswerWorkflow):
         )
         verified, deviations = verify_quotes(extracted, spans)
         deviations.extend(repaired)
-        if not verified:
+        if not verified and not (self._second_look and self.answer_format == "general"):
             raise error
-        return _TruncatedReply(extracted, tuple(verified), tuple(deviations), error.accounting)
+        return _TruncatedReply(
+            extracted, tuple(verified), tuple(deviations), error.accounting, error
+        )
 
     def _writer_output(
         self, generated, blocks, question, language, before_generation, after_generation
@@ -1827,7 +1847,25 @@ class FullAnswerWorkflow(AnswerWorkflow):
                 "exact_input_tokens": None,
                 "deviations": list(deviations),
             }
-            return self._answer_from_quotes(
+            if not generated.verified_ids:
+                refusal = FullAnswerDraft(
+                    status="insufficient_evidence",
+                    answer_claims=(),
+                    detail_claims=(),
+                    limitations=(),
+                )
+                result = self._maybe_second_look(
+                    (generated, refusal, deviations, (step,)),
+                    blocks,
+                    question,
+                    language,
+                    before_generation,
+                    after_generation,
+                )
+                if result[1].status == "insufficient_evidence":
+                    raise generated.error
+                return result
+            result = self._answer_from_quotes(
                 generated.extracted,
                 list(generated.verified_ids),
                 _spans(blocks),
@@ -1838,9 +1876,72 @@ class FullAnswerWorkflow(AnswerWorkflow):
                 deviations,
                 [step],
             )
-        return super()._writer_output(
+            return self._maybe_second_look(
+                result, blocks, question, language, before_generation, after_generation
+            )
+        result = super()._writer_output(
             generated, blocks, question, language, before_generation, after_generation
         )
+        if (
+            self.writer == "quote_first"
+            and self.answer_format == "general"
+            and result[1].status == "insufficient_evidence"
+        ):
+            result = (
+                result[0],
+                result[1],
+                result[2],
+                (self._writer_step("answer", generated, result[2]),),
+            )
+        return self._maybe_second_look(
+            result, blocks, question, language, before_generation, after_generation
+        )
+
+    def _maybe_second_look(
+        self, result, blocks, question, language, before_generation, after_generation
+    ):
+        generated, draft, deviations, steps = result
+        if (
+            self.writer != "quote_first"
+            or self.answer_format != "general"
+            or not self._second_look
+            or draft.status != "insufficient_evidence"
+        ):
+            return result
+        spans, sources, findings = self._quote_first_context(blocks)
+        messages = second_look_messages(
+            question,
+            language,
+            sources,
+            self._search_steps,
+            findings,
+        )
+        try:
+            budget = budget_for_model(self._model, messages, None, self._budget_config)
+            second = self._generate_checked(
+                messages, None, budget, before_generation, after_generation
+            )
+        except (OutputValidationError, ContextBudgetError) as error:
+            failed = list(deviations)
+            _deviation(failed, "second_look_failed")
+            accounting = getattr(error, "accounting", None)
+            failure_step = {
+                "step": "second_look",
+                "prompt_eval_count": accounting.prompt_eval_count if accounting else 0,
+                "eval_count": accounting.eval_count if accounting else 0,
+                "exact_input_tokens": None,
+                "deviations": [{"type": "second_look_failed", "count": 1}],
+            }
+            return generated, draft, failed, (*steps, failure_step)
+        payload, parsed, ids, second_deviations = second_look_draft(second.value, spans, language)
+        step = {
+            **self._writer_step("second_look", second, second_deviations),
+            "prompt_version": SECOND_LOOK_VERSION,
+        }
+        if payload["status"] != "answered":
+            return generated, draft, (*deviations, *second_deviations), (*steps, step)
+        final = self._quote_draft(payload, parsed, ids, spans)
+        return second, final, (*deviations, *second_deviations), (*steps, step)
 
     def _answer_from_quotes(
         self,
