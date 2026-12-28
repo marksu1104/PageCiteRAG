@@ -21,7 +21,9 @@ from page_cite_rag.store import SQLiteDocumentStore
 from page_cite_rag.workflows import AnswerWorkflow, read_verified_source
 
 
-def _bundle(*, search_text=None, normalization=None):
+def _bundle(
+    *, search_text=None, normalization=None, source_name="example.pdf", source_sha256="a" * 64
+):
     document = {
         "texts": [
             {
@@ -80,8 +82,8 @@ def _bundle(*, search_text=None, normalization=None):
     return bundle_from_native(
         document,
         chunks,
-        source_sha256="a" * 64,
-        source_name="example.pdf",
+        source_sha256=source_sha256,
+        source_name=source_name,
         page_count=2,
         parser_version="docling-2.137.0;core-2.101.1;hybrid-496;source-v1",
     )

@@ -255,6 +255,40 @@ def ask_arguments(document, *options):
     ]
 
 
+def library_arguments(database, question="significant", *options):
+    return [
+        "ask-library",
+        question,
+        "--language",
+        "en",
+        "--db",
+        str(database),
+        "--mode",
+        "detail",
+        "--backend",
+        "ollama",
+        *options,
+    ]
+
+
+def _indexed_docling_store(database):
+    from page_cite_rag.docling_retrieval import build_index
+    from page_cite_rag.store import SQLiteDocumentStore
+    from tests.test_docling_document import _bundle, _Encoder
+
+    bundle = _bundle()
+    store = SQLiteDocumentStore(database)
+    store.ingest(
+        bundle.metadata,
+        bundle.units(),
+        block_factory=bundle.block_factory,
+        source_manifests=bundle.source_manifests(),
+    )
+    encoder = _Encoder()
+    build_index(store, bundle.metadata.document_id, encoder)
+    return bundle.metadata.document_id, encoder
+
+
 def test_ask_json_end_to_end_has_program_derived_exact_citations(
     document, clients, capsys, require_retrieval
 ):
@@ -571,6 +605,63 @@ def test_invalid_question_rejected_before_model_start(document, clients, capsys,
     assert cli.main(arguments) == 1
     assert clients == []
     assert "ask failed" in capsys.readouterr().err
+
+
+def test_ask_library_ranks_and_returns_library_json_like_direct_ask(
+    tmp_path, clients, monkeypatch, capsys
+):
+    database = tmp_path / "papers.sqlite3"
+    document_id, encoder = _indexed_docling_store(database)
+    monkeypatch.setattr(cli, "_load_encoder", lambda _args: encoder)
+    assert cli.main(library_arguments(database, "significant", "--format", "json")) == 0
+    library_result = json.loads(capsys.readouterr().out)
+    assert library_result["library"]["chosen"]["document_id"] == document_id
+    assert library_result["library"]["chosen"]["source_name"] == "example.pdf"
+
+    direct = [
+        "ask",
+        document_id,
+        "significant",
+        "--language",
+        "en",
+        "--db",
+        str(database),
+        "--mode",
+        "detail",
+        "--backend",
+        "ollama",
+        "--format",
+        "json",
+    ]
+    assert cli.main(direct) == 0
+    direct_result = json.loads(capsys.readouterr().out)
+
+    def without_timing(value):
+        if isinstance(value, dict):
+            return {
+                key: without_timing(item)
+                for key, item in value.items()
+                if key not in ("library", "timing", "timings", "elapsed_ms")
+            }
+        if isinstance(value, list):
+            return [without_timing(item) for item in value]
+        return value
+
+    assert without_timing(library_result) == without_timing(direct_result)
+
+    assert cli.main(library_arguments(database, "significant")) == 0
+    shown = capsys.readouterr().out
+    assert shown.startswith("Paper: ") and "(example.pdf)" in shown.splitlines()[0]
+    assert len(clients) == 3
+
+
+def test_ask_library_rejects_blank_question_before_loading_encoder(document, monkeypatch, capsys):
+    store, _document_id, _blocks = document
+    monkeypatch.setattr(
+        cli, "_load_encoder", lambda _args: pytest.fail("blank question loaded the encoder")
+    )
+    assert cli.main(library_arguments(store.database_path, "   ")) == 1
+    assert "ask-library failed" in capsys.readouterr().err
 
 
 def test_top_k_over_workflow_limit_rejected_before_model_start(document, clients, capsys):

@@ -452,6 +452,14 @@ class SQLiteDocumentStore:
             ).fetchone()
         return self._document_from_row(row) if row is not None else None
 
+    def list_documents(self) -> list[DocumentRecord]:
+        """List stored documents in a stable order."""
+        with self._read_connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM documents ORDER BY source_name, document_id"
+            ).fetchall()
+        return [self._document_from_row(row) for row in rows]
+
     def get_unit(self, document_id: str, unit_index: int) -> ParsedUnit | None:
         with self._read_connection() as connection:
             row = connection.execute(

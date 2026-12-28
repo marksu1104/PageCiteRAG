@@ -165,6 +165,20 @@ the pinned Qwen3-Reranker-0.6B Q8_0 GGUF under `models/qwen3-reranker-0.6b-gguf/
 SHA-256 are checked before use). Then ingest without `--parser`, build the index with `--method
 hybrid --native-gpu --gpu-uuid GPU_UUID`, and pass `--native-gpu` to `ask`.
 
+## Ask all your papers at once
+
+`ask-library` finds the paper that best matches the question and answers from that paper, so you do
+not have to know which one holds the answer. It searches every PDF in the database that was added
+with the full setup above:
+
+```bash
+uv run --locked page-cite-rag ask-library "How many experts can be pruned from NLLB-200?" \
+  --native-gpu --device cuda --gpu-uuid GPU_UUID
+```
+
+The answer starts with the title of the chosen paper and the next closest ones. With 63 papers in
+the database, the right paper came first for all 28 test questions that one paper can answer.
+
 ## Browser reader, local API and MCP
 
 ```bash
@@ -223,8 +237,8 @@ All of these are meant for one local user, not as network-facing services.
 
 - The pinned local model needs a CUDA-capable NVIDIA GPU; `deep` mode needs the native GPU
   retrieval. Without a GPU, use your own Ollama server or an API.
-- Reads text-based PDF, TXT and Markdown, one document at a time. Scanned pages, figures and
-  image-only content are not supported.
+- Reads text-based PDF, TXT and Markdown. Each answer comes from one document; combining several
+  papers in one answer is not supported, nor are scanned pages, figures and image-only content.
 - This is a local, single-user tool. Do not expose it as a public upload service.
 
 ## Development

@@ -868,7 +868,9 @@ def _run_answer(args: argparse.Namespace) -> int:
     from page_cite_rag.workflows import WorkflowConfig
 
     chat = args.command == "chat"
-    is_question = args.command in ("ask", "chat")
+    is_library = args.command == "ask-library"
+    is_question = args.command in ("ask", "chat", "ask-library")
+    ranking = None
     client = None
     retrieval_owner = [None]
     mode = getattr(args, "mode", "auto") if is_question else "detail"
@@ -925,6 +927,27 @@ def _run_answer(args: argparse.Namespace) -> int:
         if not args.db.expanduser().is_file():
             raise ValueError("database was not found; ingest a document first")
         store = SQLiteDocumentStore(args.db, read_only=True)
+        if is_library:
+            if native_gpu and not args.gpu_uuid:
+                raise ValueError("native GPU needs an explicit GPU UUID")
+            from page_cite_rag.library import rank_papers
+
+            if native_gpu:
+                from page_cite_rag.embedding import DEFAULT_MODEL_DIR
+                from page_cite_rag.embedding_native import NativeEmbeddingEncoder
+                from page_cite_rag.embedding_server import DEFAULT_GGUF_PATH, NativeEmbeddingServer
+
+                with NativeEmbeddingServer(
+                    args.embedding_gguf or DEFAULT_GGUF_PATH,
+                    args.gpu_uuid,
+                    max_gpu_temperature_c=_gpu_temperature_limit(args),
+                ) as server:
+                    encoder = NativeEmbeddingEncoder(server, args.model_dir or DEFAULT_MODEL_DIR)
+                    ranking = rank_papers(store, args.question, encoder)
+            else:
+                ranking = rank_papers(store, args.question, _load_encoder(args))
+            args.document_id = ranking.matches[0].document_id
+            ensure_request_time()
         document = store.get_document(args.document_id)
         if document is None:
             raise ValueError("document was not found")
@@ -1183,9 +1206,14 @@ def _run_answer(args: argparse.Namespace) -> int:
             return 0
 
         result, trace = answer_once(args.question)
+        if ranking is not None and args.format != "json":
+            for line in ranking.lines():
+                print(_terminal_safe(line))
         if mode != "detail":
             if args.format == "json":
                 report = {"answer": result.model_dump(mode="json"), "routing": trace}
+                if ranking is not None:
+                    report["library"] = ranking.report()
                 if (
                     result.status == "insufficient_evidence"
                     and trace.get("route") != "whole_document_context"
@@ -1210,7 +1238,9 @@ def _run_answer(args: argparse.Namespace) -> int:
                 _print_answer(result, args.format, None if whole else store)
                 _print_route(trace)
         else:
-            if args.format == "json" and (initial_gpu_search_trace or args.device == "cuda"):
+            if args.format == "json" and (
+                ranking is not None or initial_gpu_search_trace or args.device == "cuda"
+            ):
                 report = result.model_dump(mode="json")
                 if result.status == "insufficient_evidence":
                     report["closest_passages"] = _closest_passages(result, store)
@@ -1222,6 +1252,8 @@ def _run_answer(args: argparse.Namespace) -> int:
                     and callable(getattr(client, "diagnostics", None))
                 ):
                     report["gpu_generation_diagnostics"] = client.diagnostics()
+                if ranking is not None:
+                    report["library"] = ranking.report()
                 print(
                     _terminal_safe(
                         json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)
@@ -1619,12 +1651,17 @@ def build_parser() -> argparse.ArgumentParser:
     ask_parser = subparsers.add_parser(
         "ask", help="Answer from one document's existing index with source-verified quotations."
     )
+    library_parser = subparsers.add_parser(
+        "ask-library",
+        help="Find the paper that best matches the question and answer from that paper alone.",
+    )
     chat_parser = subparsers.add_parser(
         "chat", help="Ask follow-up questions about one document in a conversation."
     )
-    for question_parser in (ask_parser, chat_parser):
-        question_parser.add_argument("document_id", help="Document ID returned by ingest.")
-        if question_parser is ask_parser:
+    for question_parser in (ask_parser, library_parser, chat_parser):
+        if question_parser is not library_parser:
+            question_parser.add_argument("document_id", help="Document ID returned by ingest.")
+        if question_parser in (ask_parser, library_parser):
             question_parser.add_argument("question", help="Question; quote text containing spaces.")
         question_parser.add_argument("--method", choices=("bm25", "dense", "hybrid"), default=None)
         question_parser.add_argument(
@@ -1665,10 +1702,11 @@ def build_parser() -> argparse.ArgumentParser:
         default="Explain this passage precisely, preserving its qualifications.",
     )
     explain_parser.add_argument("--neighbors", type=int, choices=(0, 1, 2), default=1)
-    for answer_parser in (ask_parser, chat_parser, explain_parser):
+    for answer_parser in (ask_parser, library_parser, chat_parser, explain_parser):
         answer_parser.add_argument("--db", type=Path, default=_DEFAULT_DATABASE)
         _generation_options(answer_parser)
     ask_parser.set_defaults(output_tokens=3072)
+    library_parser.set_defaults(output_tokens=3072)
     chat_parser.set_defaults(output_tokens=3072)
     explain_parser.set_defaults(output_tokens=2048)
 
@@ -1713,7 +1751,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_eval(args)
     if args.command == "model":
         return _run_model(args)
-    if args.command in ("ask", "chat", "explain"):
+    if args.command in ("ask", "ask-library", "chat", "explain"):
         return _run_answer(args)
     if args.command == "mcp":
         return _run_mcp(args)

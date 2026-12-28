@@ -36,6 +36,45 @@ def _kind(encoder: EmbeddingEncoder) -> str:
     return f"{_INDEX_VERSION}:{_identity(encoder)}"
 
 
+def load_index_vectors(
+    raw: str,
+    document_id: str,
+    encoder: EmbeddingEncoder,
+    rows: int | None = None,
+    source_fingerprint: str | None = None,
+) -> np.ndarray:
+    """Validate and decode one chunk matrix; pass rows and fingerprint to check the source too."""
+    try:
+        manifest = json.loads(raw)
+        shape = manifest["shape"]
+        if rows is None:
+            rows, _ = shape
+        if (
+            manifest["version"] != _INDEX_VERSION
+            or manifest["document_id"] != document_id
+            or (
+                source_fingerprint is not None
+                and manifest["source_fingerprint"] != source_fingerprint
+            )
+            or manifest["encoder_identity"] != encoder.identity
+            or shape != [rows, encoder.dimension]
+        ):
+            raise RetrievalError("Docling index identity differs from the source or encoder")
+        compressed = base64.b64decode(manifest["vectors_zlib_base64"], validate=True)
+        expected_bytes = rows * encoder.dimension * 4
+        decompressor = zlib.decompressobj()
+        vector_bytes = decompressor.decompress(compressed, expected_bytes + 1)
+        if (
+            len(vector_bytes) != expected_bytes
+            or not decompressor.eof
+            or hashlib.sha256(vector_bytes).hexdigest() != manifest["vectors_sha256"]
+        ):
+            raise RetrievalError("Docling index vectors changed")
+        return np.frombuffer(vector_bytes, dtype="<f4").reshape(shape).copy()
+    except (KeyError, ValueError, TypeError, zlib.error) as exc:
+        raise RetrievalError("Docling index manifest is invalid") from exc
+
+
 def build_index(store: SQLiteDocumentStore, document_id: str, encoder: EmbeddingEncoder) -> dict:
     """Encode once and activate an immutable, model-specific chunk matrix."""
     bundle = load_bundle(store, document_id)
@@ -118,30 +157,9 @@ def load_retriever(
     raw = store.get_retrieval_manifest(document_id, _kind(encoder))
     if raw is None:
         raise RetrievalError("Docling hybrid index is missing; run index --method hybrid")
-    try:
-        manifest = json.loads(raw)
-        shape = manifest["shape"]
-        if (
-            manifest["version"] != _INDEX_VERSION
-            or manifest["document_id"] != document_id
-            or manifest["source_fingerprint"] != _source_fingerprint(bundle)
-            or manifest["encoder_identity"] != encoder.identity
-            or shape != [len(bundle.chunks), encoder.dimension]
-        ):
-            raise RetrievalError("Docling index identity differs from the source or encoder")
-        compressed = base64.b64decode(manifest["vectors_zlib_base64"], validate=True)
-        expected_bytes = len(bundle.chunks) * encoder.dimension * 4
-        decompressor = zlib.decompressobj()
-        vector_bytes = decompressor.decompress(compressed, expected_bytes + 1)
-        if (
-            len(vector_bytes) != expected_bytes
-            or not decompressor.eof
-            or hashlib.sha256(vector_bytes).hexdigest() != manifest["vectors_sha256"]
-        ):
-            raise RetrievalError("Docling index vectors changed")
-        vectors = np.frombuffer(vector_bytes, dtype="<f4").reshape(shape).copy()
-    except (KeyError, ValueError, TypeError, zlib.error) as exc:
-        raise RetrievalError("Docling index manifest is invalid") from exc
+    vectors = load_index_vectors(
+        raw, document_id, encoder, len(bundle.chunks), _source_fingerprint(bundle)
+    )
     return _ProfiledDoclingRetriever(
         bundle.source,
         bundle.chunks,
