@@ -128,12 +128,13 @@ Requires Python 3.11.5+ and [uv](https://docs.astral.sh/uv/).
 git clone https://github.com/marksu1104/PageCiteRAG.git
 cd PageCiteRAG
 uv sync --locked --no-default-groups --group dev
-uv run --locked page-cite-rag ingest paper.pdf
+uv run --locked page-cite-rag ingest paper.pdf --parser pdfplumber
 uv run --locked page-cite-rag index DOCUMENT_ID --method bm25
 ```
 
-`ingest` prints the `DOCUMENT_ID`. The default database is `data/page-cite-rag.sqlite3`; use
-`--db PATH` for another location. Then pick a model. `ask` never downloads or pulls a model.
+`ingest` prints the `DOCUMENT_ID`. This parser needs no model files; the full setup below uses
+Docling, which also keeps sections and tables. The default database is `data/page-cite-rag.sqlite3`;
+use `--db PATH` for another location. Then pick a model. `ask` never downloads or pulls a model.
 
 **Pinned local model (the evaluated setup; NVIDIA GPU).** Prepare the hash-checked Qwen3.5-9B
 GGUF with `scripts/prepare_llama.py` (`--gguf-only` skips the llama.cpp build), place the official
@@ -156,13 +157,13 @@ uv run --locked page-cite-rag ask DOCUMENT_ID "What are the main contributions?"
 `GEMINI_API_KEY`, `GROQ_API_KEY` or `OPENROUTER_API_KEY`). The document text is sent to the
 provider, so use a local model for private documents.
 
-Hybrid retrieval, reranking, `deep` mode and the coverage agent use pinned native GPU models
-(install with `--extra gpu-embed --extra agent`).
-Prepare the embedding files with `page-cite-rag model prepare-embedding` (tokenizer) and
-`page-cite-rag model prepare-native-embedding` (GGUF), and place the pinned
-Qwen3-Reranker-0.6B Q8_0 GGUF under `models/qwen3-reranker-0.6b-gguf/` (its revision and SHA-256
-are checked before use). Then build the index with `--method hybrid --native-gpu --gpu-uuid
-GPU_UUID` and pass `--native-gpu` to `ask`.
+**Full setup.** Docling parsing, hybrid retrieval, reranking, `deep` mode and the coverage agent use
+pinned local models (install with `--extra parser --extra gpu-embed --extra agent`). Prepare Docling
+with `page-cite-rag model prepare-docling`, prepare the embedding files with `page-cite-rag model
+prepare-embedding` (tokenizer) and `page-cite-rag model prepare-native-embedding` (GGUF), and place
+the pinned Qwen3-Reranker-0.6B Q8_0 GGUF under `models/qwen3-reranker-0.6b-gguf/` (its revision and
+SHA-256 are checked before use). Then ingest without `--parser`, build the index with `--method
+hybrid --native-gpu --gpu-uuid GPU_UUID`, and pass `--native-gpu` to `ask`.
 
 ## Browser reader, local API and MCP
 
