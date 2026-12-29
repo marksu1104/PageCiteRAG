@@ -12,75 +12,18 @@ from page_cite_rag.span_citations import (
     SpanAnswerDraft,
     SpanCitationDraft,
     SpanClaimDraft,
-    provided_single_answer_model,
-    provided_span_answer_model,
     source_spans,
     validate_span_claims,
 )
 from tests.test_citations import fixture_store
 
 
-@pytest.mark.parametrize("count", [1, 2])
-def test_provided_model_choices_and_inherited_source_validation(tmp_path, count):
-    store, doc, blocks = fixture_store(tmp_path)
-    blocks = blocks[:count]
-    spans = source_spans(blocks)
-    original_schema = SpanAnswerDraft.model_json_schema()
-    scoped = provided_span_answer_model(blocks)
-    schema = scoped.model_json_schema()
-    choices = schema["$defs"]["ProvidedSpanCitationDraft"]["properties"]["span_id"]
-    assert choices.get("enum", [choices.get("const")]) == [s.span_id for s in spans]
-    assert issubclass(scoped, SpanAnswerDraft)
-    draft = scoped.model_validate_json(answer(spans[-1]).model_dump_json())
-    assert validate_span_claims(store, doc, draft, blocks)[0].citations[0].quote == spans[-1].text
-    foreign = answer(spans[0]).model_dump(mode="json")
-    foreign["claims"][0]["citations"][0]["span_id"] = "f" * 64
-    with pytest.raises(ValidationError):
-        scoped.model_validate_json(json.dumps(foreign))
-    assert SpanAnswerDraft.model_json_schema() == original_schema
-
-
-def test_single_answer_schema_preserves_one_claim_request_scope_and_abstention(tmp_path):
-    _, _, blocks = fixture_store(tmp_path)
-    scoped = provided_single_answer_model(blocks[:1])
-    value = answer(source_spans(blocks[:1])[0]).model_dump(mode="json")
-    assert len(scoped.model_validate_json(json.dumps(value)).claims) == 1
-    assert scoped.model_json_schema()["properties"]["claims"]["maxItems"] == 1
-    with pytest.raises(ValidationError):
-        scoped.model_validate_json(json.dumps({**value, "claims": value["claims"] * 2}))
-    with pytest.raises(ValidationError):
-        scoped.model_validate_json(answer(source_spans(blocks[1:])[0]).model_dump_json())
-    empty = provided_single_answer_model(())
-    assert empty(status="insufficient_evidence").claims == ()
-    with pytest.raises(ValidationError):
-        empty(status="answered")
-
-
-def test_provided_models_do_not_share_choices_between_requests(tmp_path):
-    _, _, blocks = fixture_store(tmp_path)
-    first = provided_span_answer_model(blocks[:1])
-    second = provided_span_answer_model(blocks[1:])
-    draft = answer(source_spans(blocks[:1])[0]).model_dump_json()
-    first.model_validate_json(draft)
-    with pytest.raises(ValidationError):
-        second.model_validate_json(draft)
-    first.model_validate_json(draft)
-
-
-def test_empty_provided_model_can_only_abstain():
-    scoped = provided_span_answer_model(())
-    assert scoped(status="insufficient_evidence").claims == ()
-    with pytest.raises(ValidationError):
-        scoped(status="answered")
-    assert scoped.model_json_schema()["properties"]["claims"]["maxItems"] == 0
-
-
 @pytest.mark.parametrize(
     "mutation", ["no_citation", "many_citations", "many_claims", "blank", "status", "extra"]
 )
-def test_provided_model_retains_bounds_and_status_contract(tmp_path, mutation):
+def test_span_model_retains_bounds_and_status_contract(tmp_path, mutation):
     _, _, blocks = fixture_store(tmp_path)
-    scoped = provided_span_answer_model(blocks)
+    scoped = SpanAnswerDraft
     value = answer(source_spans(blocks)[0]).model_dump(mode="json")
     if mutation == "no_citation":
         value["claims"][0]["citations"] = []

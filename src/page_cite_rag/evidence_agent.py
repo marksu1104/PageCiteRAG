@@ -685,7 +685,7 @@ def run_evidence_agent(
     if strategy not in STRATEGIES:
         raise ValueError("strategy must be chain or cover")
     total_started = time.perf_counter()
-    if not isinstance(workflow, FullAnswerWorkflow) or workflow.writer != "quote_first":
+    if not isinstance(workflow, FullAnswerWorkflow):
         raise ValueError("evidence agent requires a quote-first FullAnswerWorkflow")
     from langchain_openai import ChatOpenAI
 

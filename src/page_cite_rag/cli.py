@@ -1097,8 +1097,6 @@ def _run_answer(args: argparse.Namespace) -> int:
             config,
             top_k=workflow_config.top_k,
             neighbor_blocks=workflow_config.neighbor_blocks,
-            writer="quote_first",
-            answer_format="general",
         )
 
         def answer_once(question):

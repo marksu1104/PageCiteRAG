@@ -696,7 +696,7 @@ def test_service_always_uses_general_quote_first(prepared, monkeypatch, route):
     original = service_module.document_workflow
 
     def workflow(*args, **kwargs):
-        captured.append((kwargs["writer"], kwargs["answer_format"]))
+        captured.append(kwargs)
         return original(*args, **kwargs)
 
     def answer(workflow, question, **kwargs):
@@ -706,12 +706,10 @@ def test_service_always_uses_general_quote_first(prepared, monkeypatch, route):
     monkeypatch.setattr(application, "answer_question", answer)
     settings = ServiceConfig(database_path=database, document_id=document_id, mode=route)
     assert ServiceConfig(database_path=database, document_id=document_id).mode == "detail"
-    with pytest.raises(ValueError):
-        ServiceConfig(database_path=database, document_id=document_id, answer_format="short")
     with DocumentService(settings, config, lambda: FakeClient(config)) as service:
         with pytest.raises(ValueError, match="writer checked"):
             service.submit("ask", "question")[1].result(timeout=5)
-    assert captured == [("quote_first", "general")]
+    assert captured == [{"top_k": 100, "neighbor_blocks": 0}]
 
 
 @pytest.fixture

@@ -9,7 +9,6 @@ from typing import Literal
 
 from page_cite_rag.full_answer import FullAnswerWorkflow
 from page_cite_rag.hybrid import Retriever
-from page_cite_rag.retrieval import SearchResult
 from page_cite_rag.retrieval_profile import FORMAL_RETRIEVAL
 from page_cite_rag.store import SQLiteDocumentStore
 from page_cite_rag.workflows import (
@@ -21,39 +20,6 @@ from page_cite_rag.workflows import (
 )
 
 RetrievalMethod = Literal["bm25", "dense", "hybrid"]
-
-
-def _is_hybrid_retriever(retriever) -> bool:
-    from page_cite_rag.hybrid import HybridRetriever
-
-    if isinstance(retriever, HybridRetriever) or getattr(retriever, "method", None) == "hybrid":
-        return True
-    if retriever is None:
-        return False
-    if getattr(retriever, "_dense", None) is not None:
-        return True
-    backend = getattr(retriever, "_search_backend", None)
-    if getattr(backend, "method", None) == "hybrid":
-        return True
-    native = getattr(retriever, "_retriever", None)
-    return bool(
-        getattr(native, "method", None) == "hybrid"
-        or (hasattr(native, "candidates") and hasattr(native, "encoder"))
-        or (hasattr(retriever, "candidates") and hasattr(retriever, "encoder"))
-    )
-
-
-class FrozenSearchRetriever:
-    """Carry one already performed scoped search into formal answer generation."""
-
-    def __init__(self, result: SearchResult, *, top_k: int) -> None:
-        self.result = result
-        self.top_k = top_k
-
-    def search(self, query: str, *, top_k: int = 5) -> SearchResult:
-        if query != self.result.query or top_k != self.top_k:
-            raise ValueError("staged retrieval request differs from the verified search")
-        return self.result
 
 
 def _with_reference_pinning(store: SQLiteDocumentStore, document_id: str, retriever):
@@ -158,10 +124,6 @@ def document_workflow(
     *,
     top_k: int = FORMAL_RETRIEVAL.final_k,
     neighbor_blocks: int = 0,
-    writer: Literal["structured", "quote_first"] = "structured",
-    quote_first_revision: Literal["v1", "v3"] = "v1",
-    answer_format: Literal["general", "short_answer", "multiple_choice"] = "general",
-    prompt_revision: Literal["contract-consistent", "task-aligned-v5"] = ("contract-consistent"),
 ) -> AnswerWorkflow:
     """Use one answer contract regardless of retrieval method or parser."""
     return FullAnswerWorkflow(
@@ -171,10 +133,6 @@ def document_workflow(
         model,
         budget_config,
         WorkflowConfig(top_k=top_k, neighbor_blocks=neighbor_blocks),
-        answer_format=answer_format,
-        writer=writer,
-        prompt_revision=prompt_revision,
-        quote_first_revision=quote_first_revision,
     )
 
 
@@ -182,74 +140,6 @@ def ask_document(
     workflow: AnswerWorkflow, question: str, *, language: Language = "auto"
 ) -> AnswerResult:
     return workflow.ask(question, language=language)
-
-
-def search_planned_hybrid(
-    retriever,
-    question: str,
-    plan,
-    *,
-    candidates_per_query: int = 2 * FORMAL_RETRIEVAL.candidates_per_branch,
-    fused_pool_size: int = 100,
-    queries_override: tuple[str, ...] | None = None,
-    query_to_needs_override: dict[str, tuple[str, ...]] | None = None,
-):
-    """Execute one validated ReadingPlan through the shared hybrid/RRF path."""
-    from page_cite_rag.reading_plan import (
-        ReadingPlan,
-        fuse_planned_searches,
-        planned_query_routes,
-    )
-
-    if not isinstance(plan, ReadingPlan):
-        raise TypeError("a validated ReadingPlan is required")
-    if (
-        type(candidates_per_query) is not int
-        or candidates_per_query < 1
-        or type(fused_pool_size) is not int
-        or fused_pool_size < candidates_per_query
-    ):
-        raise ValueError("invalid planned-retrieval candidate limits")
-    if not _is_hybrid_retriever(retriever):
-        raise ValueError("planned reading requires the hybrid BM25+dense retriever")
-    if getattr(retriever, "reranker_model_path", None) is not None:
-        raise ValueError("planned reading does not combine with the reranker profile")
-    disable_rewrites = getattr(retriever, "disable_rewrites", None)
-    if callable(disable_rewrites):
-        disable_rewrites()
-    if queries_override is None:
-        queries, query_to_needs = planned_query_routes(question, plan)
-    else:
-        if (
-            not queries_override
-            or queries_override[0].strip() != question.strip()
-            or any(not isinstance(query, str) or not query.strip() for query in queries_override)
-            or len({query.casefold() for query in queries_override}) != len(queries_override)
-        ):
-            raise ValueError("planned retrieval override must begin with the original query")
-        queries = tuple(query.strip() for query in queries_override)
-        query_to_needs = query_to_needs_override or {}
-    results = tuple(retriever.search(query, top_k=candidates_per_query) for query in queries)
-    if any(
-        result.query != query or result.method != "hybrid"
-        for query, result in zip(queries, results, strict=True)
-    ):
-        raise ValueError("planned retrieval returned an unexpected query or method")
-    search = fuse_planned_searches(question, results, top_k=fused_pool_size)
-    search = search.model_copy(
-        update={
-            "branches": tuple(branch for result in results for branch in result.branches),
-        }
-    )
-    trace = {
-        "profile": "planned-hybrid-rrf/v1",
-        "queries": list(queries),
-        "query_to_need_ids": {query: list(ids) for query, ids in query_to_needs.items()},
-        "candidates_per_query": candidates_per_query,
-        "fused_pool_size": fused_pool_size,
-        "retrieved_block_ids": [hit.block.block_id for hit in search.hits],
-    }
-    return search, results, trace
 
 
 @dataclass(frozen=True)
@@ -399,7 +289,6 @@ def _cover_agent_ready(workflow) -> bool:
         isinstance(retriever, StagedGpuSearch)
         and retriever.method == "hybrid"
         and isinstance(workflow._model, OllamaGgufClient)
-        and getattr(workflow, "writer", None) == "quote_first"
     )
 
 

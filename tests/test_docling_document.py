@@ -231,17 +231,6 @@ def test_native_pdf_round_trip_preserves_source_scope_and_location(tmp_path, cap
     section, section_blocks = workflow.read_outline_section(saved.outline.sections[0].section_id)
     assert section.title == "Results"
     assert section_blocks[0].text == "Results"
-    formal = FullAnswerWorkflow(
-        reopened,
-        bundle.metadata.document_id,
-        None,
-        object(),
-        SimpleNamespace(num_ctx=4096, num_predict=512, template_reserve=128),
-    )
-    prompt = formal._messages("What is the value?", "en", "local", (block,), None)
-    assert '"table_scope": "whole_table"' in prompt[1].content
-    assert '"cell_page_mapping": "unverified"' in prompt[1].content
-
     assert main(["show", bundle.metadata.document_id, "--db", str(database)]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["sections"][0]["title"] == "Results"
@@ -330,31 +319,24 @@ def test_chunk_index_reloads_without_reembedding_documents(tmp_path):
         None,
         context_groups=result.context_groups,
     )
-    payload = json.loads(messages[1].content)
     assert len(selected) == 3
-    context_group = payload["context_groups"][0]
-    # The chunk's own text only repeated its sources; the group keeps its heading path.
-    assert "text" not in context_group
-    assert context_group.get("headings", []) == bundle.chunks[0]["chunk"]["meta"].get(
-        "headings", []
+    _, sources, _ = workflow._quote_first_context(selected)
+    assert {sid for sid, _, _ in sources} == {"S1", "S2", "S3"}
+    assert dict((sid, text) for sid, text, _ in sources)["S2"] == (
+        "The increase is 42% only under condition A."
     )
-    sources = {source["source_id"]: source for source in context_group["sources"]}
-    assert set(sources) == {"S1", "S2", "S3"}
-    assert sources["S2"]["text"] == "The increase is 42% only under condition A."
-    assert "evidence" not in payload
-    assert messages[1].content.count("The increase is 42% only under condition A.") == 1
-    assert "42%" in sources["S3"]["text"]
-    assert sources["S3"]["native_ref"] == "#/tables/0"
-    assert sources["S3"]["table_scope"] == "whole_table"
-    assert sources["S3"]["table_dimensions"] == [1, 1]
-    assert sources["S3"]["cell_page_mapping"] == "unverified"
+    for sid, text, section in sources:
+        prefix = f"(Section: {section}) " if section else ""
+        assert f"[{sid}] {prefix}{text}" in messages[1].content
+        assert messages[1].content.count(f"[{sid}] {prefix}{text}") == 1
+    assert "42%" in dict((sid, text) for sid, text, _ in sources)["S3"]
     assert budget.input_upper_estimate > 0
 
     result_answer = workflow.ask("What increased?", language="en")
     assert result_answer.included_block_ids == tuple(block.block_id for block in selected)
     expected_messages = [message.model_dump(mode="json") for message in messages]
     assert model.seen_request["messages"] == expected_messages
-    expected_schema = workflow._response_model_for(selected).model_json_schema()
+    expected_schema = workflow._response_model_for(selected)
     assert model.seen_request["schema"] == expected_schema
     assert model.seen_request["budget"] == budget
     assert result_answer.budget == budget
@@ -362,7 +344,8 @@ def test_chunk_index_reloads_without_reembedding_documents(tmp_path):
     partial = workflow._messages_with_context_groups(
         "What increased?", "en", "local", selected[:1], None, result.context_groups
     )
-    assert "context_groups" not in json.loads(partial[1].content)
+    assert selected[0].text in partial[1].content
+    assert selected[1].text not in partial[1].content
 
 
 def test_context_budget_admits_or_omits_a_docling_chunk_as_a_whole(tmp_path):
@@ -398,8 +381,8 @@ def test_context_budget_admits_or_omits_a_docling_chunk_as_a_whole(tmp_path):
     from page_cite_rag.generation import check_budget
 
     empty_budget = check_budget(
-        workflow._messages("What increased?", "en", "local", (), None),
-        workflow._response_model_for(()).model_json_schema(),
+        workflow._messages_with_context_groups("What increased?", "en", "local", (), None, ()),
+        workflow._response_model_for(()),
         config.model_copy(update={"num_ctx": 32768}),
     )
     workflow._budget_config = config.model_copy(
@@ -415,7 +398,7 @@ def test_context_budget_admits_or_omits_a_docling_chunk_as_a_whole(tmp_path):
     )
     assert selected == ()
     assert set(omitted) == set(result.context_groups[0].source_block_ids)
-    assert "context_groups" not in json.loads(messages[1].content)
+    assert all(block.text not in messages[1].content for block in source_blocks)
 
 
 def test_chunker_omission_is_recovered_as_search_only_source():

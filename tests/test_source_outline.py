@@ -11,7 +11,6 @@ from page_cite_rag.generation import GenerationConfig
 from page_cite_rag.ingest import prepare_source
 from page_cite_rag.qasper import ingest_paper, paper_from_row
 from page_cite_rag.source_outline import OUTLINE_KIND, SourceOutline
-from page_cite_rag.span_citations import source_spans
 from page_cite_rag.store import SQLiteDocumentStore, StoreError
 from page_cite_rag.workflows import AnswerWorkflow, WorkflowError
 from tests.test_workflows import FakeModel
@@ -77,9 +76,13 @@ def test_full_answer_evidence_carries_qasper_section_heading(tmp_path):
         GenerationConfig(),
     )
 
-    evidence = workflow._evidence("S1", source_spans([blocks[1]])[0], blocks, None)
+    _, sources, _ = workflow._quote_first_context((blocks[1],))
 
-    assert evidence["section"] == "Methods"
+    assert sources == (("S2", blocks[1].text, "Methods"),)
+    messages = workflow._messages_with_context_groups(
+        "What method?", "en", "ask", (blocks[1],), None, ()
+    )
+    assert f"[S2] (Section: Methods) {blocks[1].text}" in messages[1].content
 
 
 def test_qasper_conflicting_heading_cannot_silently_change_same_document(tmp_path):

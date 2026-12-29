@@ -6,9 +6,8 @@ import pytest
 from pydantic import ValidationError
 
 from page_cite_rag import full_answer
-from page_cite_rag.agent import ReadingReport
 from page_cite_rag.citations import AnswerDraft
-from page_cite_rag.reading_plan import ReadingPlan, RequirementCoverage, ScopedReadingPlan
+from page_cite_rag.reading_plan import RequirementCoverage
 from page_cite_rag.span_citations import SpanAnswerDraft
 
 # Union of keywords from HEAD response schemas, generated with git show HEAD:<path>.
@@ -64,27 +63,8 @@ def _check_schema(schema, *, patterns_allowed=True):
                 _check_schema(value, patterns_allowed=patterns_allowed)
 
 
-@pytest.mark.parametrize("count", [0, 1, 2, 12])
-def test_all_response_schema_families_use_head_keywords(monkeypatch, count):
-    ids = tuple(f"S{i + 1}" for i in range(count))
-    needs = tuple(f"need-{i + 1:02d}" for i in range(count)) or ("need-01",)
-    models = [ReadingPlan, ScopedReadingPlan, ReadingReport, AnswerDraft, SpanAnswerDraft]
-    monkeypatch.setattr(full_answer, "_spans", lambda blocks: dict.fromkeys(ids if blocks else ()))
-    for observations in ((), ({"point": "reader note"},)):
-        for kind in ("general", "short_answer", "multiple_choice"):
-            workflow = object.__new__(full_answer.FullAnswerWorkflow)
-            workflow.answer_format = kind
-            workflow._reader_observations = observations
-            workflow._reading_plan = [{"need_id": nid} for nid in needs]
-            models.extend(
-                [
-                    workflow._response_model_for((object(),)),
-                    workflow._response_model_for(()),
-                    workflow.agent_response_model(),
-                    workflow._selection_model_for(ids),
-                ]
-            )
-    for model in models:
+def test_all_response_schema_families_use_head_keywords():
+    for model in (AnswerDraft, SpanAnswerDraft, full_answer.FullAnswerDraft):
         _check_schema(model.model_json_schema())
 
 

@@ -71,7 +71,10 @@ class FakeOllama:
 def capable(monkeypatch, retriever, fits=False):
     monkeypatch.setattr(gpu_retrieval, "StagedGpuSearch", FakeSearch)
     monkeypatch.setattr(ollama_backend, "OllamaGgufClient", FakeOllama)
-    workflow = SimpleNamespace(_retriever=retriever, _model=FakeOllama(), writer="quote_first")
+    workflow = SimpleNamespace(
+        _retriever=retriever,
+        _model=FakeOllama(),
+    )
     workflow.whole_document_fits = lambda question, *, language: fits
     return workflow
 
@@ -108,13 +111,11 @@ def test_global_auto_route_uses_the_agent_retrieval(monkeypatch):
     assert seen == [(reranked.view, "cover")] and workflow._retriever is reranked
 
 
-@pytest.mark.parametrize("setup", ["fits", "cpu", "structured"])
+@pytest.mark.parametrize("setup", ["fits", "cpu"])
 def test_global_falls_back_to_map_reduce(monkeypatch, setup):
     workflow = capable(monkeypatch, FakeSearch(), fits=setup == "fits")
     if setup == "cpu":
         workflow._retriever = object()
-    if setup == "structured":
-        workflow.writer = "structured"
     monkeypatch.setattr(application, "_agent_answer", lambda *a, **kw: pytest.fail("agent"))
     monkeypatch.setattr(
         global_answer,

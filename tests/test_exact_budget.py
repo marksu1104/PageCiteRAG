@@ -1,6 +1,5 @@
 """Small capability/lifecycle checks; synthetic counts are not semantic evidence."""
 
-import json
 from types import SimpleNamespace
 
 import pytest
@@ -122,24 +121,13 @@ def test_workflow_uses_same_budget_for_question_admission_and_generation(setup):
 
         def generate(self, messages, response_model):
             self.calls.append((messages, response_model))
-            evidence = json.loads(messages[1].content)["evidence"]
-            draft = response_model.model_validate_json(
-                json.dumps(
-                    {
-                        "status": "answered",
-                        "answer_claims": [
-                            {
-                                "claim_id": "C1",
-                                "support": "direct",
-                                "text": "Only if n > 64; children excluded.",
-                                "citations": [{"source_id": evidence[0]["source_id"]}],
-                            }
-                        ],
-                        "detail_claims": [],
-                    }
-                )
+            assert response_model is None
+            draft = (
+                f'Evidence:\n[S{blocks[0].ordinal}] "{blocks[0].text}"\n'
+                "Reasoning: The source states it.\n"
+                f"Answer: Only if n > 64; children excluded. [S{blocks[0].ordinal}]"
             )
-            return GenerationResult(draft, stats(), self.prepare_budget(messages, {}))
+            return GenerationResult(draft, stats(), self.prepare_budget(messages, None))
 
     question = "x" * 3900
     conservative = FullAnswerWorkflow(store, document, retriever, FakeModel(config), config)

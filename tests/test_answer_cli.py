@@ -33,46 +33,6 @@ def test_default_answer_retrieval_profile_uses_full_admission_pool():
     assert serve.top_k == 100
 
 
-def _fake_navigation_agent_run(workflow, context, *, model_calls, tool_calls, ledger):
-    from page_cite_rag.agent import AgentRun, ReadingReport
-
-    final_input = max(context.exact_input_tokens or 100, 1)
-    for _ in range(model_calls):
-        ledger.admit(final_input, workflow._budget_config.num_ctx)
-        ledger.complete(24)
-    trace = {
-        "model_calls_completed": model_calls,
-        "tool_calls_recorded": tool_calls,
-        "agent_input_tokens_exact": final_input * model_calls,
-        "agent_output_tokens_observed": 24 * model_calls,
-        "agent_output_tokens_unobserved_reserved": 0,
-        "model_call_records": [
-            {
-                "status": "completed",
-                "input_tokens_exact": final_input,
-                "output_tokens_observed": 24,
-                "output_token_limit": ledger.call_output_limit,
-                "elapsed_ms": 10.0,
-                "role": "navigation",
-            }
-            for _ in range(model_calls)
-        ],
-        "bootstrap_shown_block_ids": [block.block_id for block in context.blocks],
-        "initial_answer_block_ids": [block.block_id for block in context.blocks],
-        "tool_trace": [],
-        "architecture": "single_agent_navigation_with_shared_writer",
-    }
-    return AgentRun(
-        context,
-        trace,
-        structured_response=ReadingReport(
-            requirements=[],
-            unresolved=["the requested fact"],
-        ),
-        acquired_context=context,
-    )
-
-
 def _enable_exact_writer_budget(workflow):
     from dataclasses import replace
 
@@ -1049,25 +1009,21 @@ def test_mode_choices_accept_only_active_modes(command, route):
 
 
 @pytest.mark.parametrize("fits", [True, False])
-@pytest.mark.parametrize("writer", ["structured", "quote_first"])
-def test_whole_document_fits_matches_writer_admission(document, fits, writer):
+def test_whole_document_fits_matches_writer_admission(document, fits):
     from page_cite_rag.application import document_workflow
     from page_cite_rag.generation import GenerationConfig
 
     store, document_id, blocks = document
     config = GenerationConfig()
     client = FakeClient(config)
-    workflow = document_workflow(store, document_id, None, client, config, writer=writer)
+    workflow = document_workflow(store, document_id, None, client, config)
     from page_cite_rag import workflows
 
     budget = workflows.budget_for_model
 
     def bounded(model, messages, schema, config):
         content = messages[1].content
-        if writer == "structured":
-            count = len(json.loads(content).get("evidence", []))
-        else:
-            count = sum(block.text in content for block in blocks)
+        count = sum(block.text in content for block in blocks)
         if not fits and count > 1:
             raise ContextBudgetError("test budget")
         return budget(model, messages, schema, config)
@@ -1116,7 +1072,7 @@ def test_cli_uses_quote_first_general(
     original = application.document_workflow
 
     def workflow(*args, **kwargs):
-        captured.append((kwargs["writer"], kwargs["answer_format"]))
+        captured.append(kwargs)
         return original(*args, **kwargs)
 
     monkeypatch.setattr(application, "document_workflow", workflow)
@@ -1149,7 +1105,7 @@ def test_cli_uses_quote_first_general(
     if route == "detail":
         monkeypatch.setattr(application, "ask_document", routed)
     assert cli.main(ask_arguments(document, "--mode", route, *options)) == 1
-    assert captured == [("quote_first", "general")]
+    assert captured == [{"top_k": 100, "neighbor_blocks": 0}]
     capsys.readouterr()
 
 
@@ -1447,16 +1403,6 @@ def test_local_service_own_ollama_keeps_original_default_error(command):
         cli._generation_config(args)
 
 
-@pytest.mark.parametrize("command", ["ask", "serve", "mcp"])
-def test_product_commands_reject_answer_format(command):
-    arguments = [command, "0" * 64]
-    if command == "ask":
-        arguments.append("question")
-    with pytest.raises(SystemExit) as error:
-        cli.build_parser().parse_args([*arguments, "--answer-format", "short"])
-    assert error.value.code == 2
-
-
 def test_unknown_quote_first_citation_is_visible_insufficient(document, monkeypatch, capsys):
     store, document_id, _ = document
     build_bm25_index(store, document_id)
@@ -1506,7 +1452,11 @@ def test_explanation_source_list_survives_claim_cap(document, capsys):
     )
     client.generate = generate
     workflow = document_workflow(
-        store, document_id, None, client, client.config, writer="quote_first"
+        store,
+        document_id,
+        None,
+        client,
+        client.config,
     )
     result = workflow.answer_from_context("Explain", blocks, language="en")
     assert len(result.answer_claims) + len(result.detail_claims) == 12

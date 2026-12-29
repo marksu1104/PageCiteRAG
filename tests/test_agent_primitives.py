@@ -4,19 +4,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from page_cite_rag.agent import _search_preview
-from page_cite_rag.tokenize import LexicalTokenizer
-
-
-def test_preview_uses_relevant_original_sentence_and_marks_cross_language_fallback():
-    tokenizer = LexicalTokenizer()
-    source = "Background. " + ("Unrelated text. " * 30) + "Accuracy is 92 percent."
-    preview, kind = _search_preview(source, "accuracy 92", tokenizer)
-    assert preview == "Accuracy is 92 percent."
-    assert preview in source and kind == "lexical_match"
-    preview, kind = _search_preview("A document in English.", "中文問題", tokenizer)
-    assert preview == "A document in English." and kind == "prefix_fallback"
-
 
 def test_quote_verification_tolerates_whitespace_and_script_but_not_invention():
     from page_cite_rag.span_citations import quote_is_verbatim
@@ -61,22 +48,6 @@ def test_retired_route_is_rejected():
         answer_question(object(), "question", route="whole-document")
 
 
-def test_retired_writer_is_rejected(tmp_path):
-    from page_cite_rag.application import document_workflow
-    from tests.reading_fixtures import _setup
-
-    workflow, _, _ = _setup(tmp_path)
-    with pytest.raises(ValueError, match="^unsupported writer$"):
-        document_workflow(
-            workflow._store,
-            workflow.document_id,
-            workflow._retriever,
-            workflow._model,
-            workflow._budget_config,
-            writer="quote_two_step",
-        )
-
-
 def test_service_rejects_retired_route(tmp_path):
     from pydantic import ValidationError
 
@@ -94,13 +65,10 @@ def test_service_rejects_retired_route(tmp_path):
         ServiceConfig(database_path=tmp_path / "db", document_id="0" * 64, route="auto")
 
 
-@pytest.mark.parametrize("writer", ["structured", "quote_two_step"])
-def test_evidence_agent_rejects_other_writers(writer):
+def test_evidence_agent_rejects_other_workflows():
     from page_cite_rag.evidence_agent import run_evidence_agent
-    from page_cite_rag.full_answer import FullAnswerWorkflow
 
-    workflow = object.__new__(FullAnswerWorkflow)
-    workflow.writer = writer
+    workflow = object()
     with pytest.raises(
         ValueError, match="^evidence agent requires a quote-first FullAnswerWorkflow$"
     ):

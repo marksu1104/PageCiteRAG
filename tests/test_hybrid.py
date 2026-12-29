@@ -6,7 +6,6 @@ import pytest
 
 from page_cite_rag.hybrid import (
     HybridRetriever,
-    fuse_routed_hybrid_results,
     reciprocal_rank_fusion,
 )
 from page_cite_rag.models import Block
@@ -65,33 +64,6 @@ def test_rrf_rejects_mixed_scope_queries_and_duplicate_hits():
         reciprocal_rank_fusion([result([1, 1])])
     with pytest.raises(ValueError):
         reciprocal_rank_fusion([], constant=0)
-
-
-def test_routed_hybrid_fuses_two_lexical_queries_before_the_dense_route():
-    original_lexical = result([1, 2], query="original")
-    rewritten_lexical = result([3, 2], query="rewritten")
-    dense = result([2, 4], query="rewritten").model_copy(update={"method": "dense"})
-
-    combined = fuse_routed_hybrid_results(
-        "original", [original_lexical, rewritten_lexical], dense, lexical_top_k=3, top_k=6
-    )
-
-    assert combined.method == "hybrid"
-    assert combined.query == "original"
-    assert {hit.block.ordinal for hit in combined.hits} == {1, 2, 3, 4}
-    assert [branch.name for branch in combined.branches] == ["lexical", "dense"]
-    assert [len(branch.block_ids) for branch in combined.branches] == [3, 2]
-    assert len(combined.hits) <= 6
-
-
-def test_routed_hybrid_rejects_wrong_branch_type_or_scope():
-    lexical = result([1], query="q")
-    dense = result([2], document_id="2" * 64, query="q").model_copy(update={"method": "dense"})
-    with pytest.raises(RetrievalError, match="document scope"):
-        fuse_routed_hybrid_results("q", [lexical], dense, lexical_top_k=2, top_k=4)
-
-    with pytest.raises(RetrievalError, match="BM25 and dense"):
-        fuse_routed_hybrid_results("q", [lexical], result([2], query="q"), lexical_top_k=2, top_k=4)
 
 
 def test_hybrid_limits_candidates_and_reuses_branches():

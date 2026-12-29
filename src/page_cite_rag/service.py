@@ -397,8 +397,6 @@ class DocumentService:
             self.model_config,
             top_k=self.config.top_k,
             neighbor_blocks=(self.config.neighbor_blocks if job.mode == "explain" else 0),
-            writer="quote_first",
-            answer_format="general",
         )
         started = time.perf_counter()
         reading_trace = None

@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from page_cite_rag.application import document_workflow
-from page_cite_rag.full_answer import FullAnswerDraft, FullAnswerWorkflow
+from page_cite_rag.full_answer import FullAnswerDraft
 from page_cite_rag.generation import GenerationResult, check_budget
 from page_cite_rag.quote_first import (
     QUOTE_FIRST_PROMPT_VERSION,
@@ -98,10 +98,7 @@ def test_evidence_without_reasoning():
 def test_second_look_messages_and_draft(spans):
     system, user = second_look_messages("Q", "zh-Hant", (("S1", "text", None),))
     assert system.content.endswith("Write in Traditional Chinese.")
-    assert (
-        user.content
-        == quote_first_messages("Q", "zh-Hant", "general", (("S1", "text", None),))[1].content
-    )
+    assert user.content == quote_first_messages("Q", "zh-Hant", (("S1", "text", None),))[1].content
     payload, parsed, ids, deviations = second_look_draft(
         "Answer: The trial enrolled 120 adults [S1][S999].", spans, "zh-Hant"
     )
@@ -146,27 +143,13 @@ def test_verify_order_duplicates_and_counts(spans):
     )
 
 
-def test_short_draft_citations_and_support(spans):
-    parsed = parse_quote_first("Reasoning: computed result\nAnswer: 120 adults [S9]")
-    ids = [f"S{i}" for i in range(10, 0, -1)]
-    payload, deviations = quote_first_draft(parsed, ids, spans, "short_answer")
-    draft = FullAnswerDraft.model_validate(payload, strict=True)
-    claim = draft.answer_claims[0]
-    assert claim.text == "120 adults" and claim.support == "direct"
-    assert [c.source_id for c in claim.citations] == ids[:8]
-    assert deviations == [{"type": "quote_first_citations_capped", "count": 1}]
-    payload, deviations = quote_first_draft(
-        replace(parsed, answer_lines=("A conclusion",), reasoning="x" * 1001),
-        ["S1"],
-        spans,
-        "short_answer",
-    )
+def test_inferred_claim_carries_a_bounded_basis(spans):
+    parsed = parse_quote_first("Reasoning: computed result\nAnswer: A conclusion [S1]")
+    payload, deviations = quote_first_draft(replace(parsed, reasoning="x" * 1001), ["S1"], spans)
     claim = FullAnswerDraft.model_validate(payload, strict=True).answer_claims[0]
     assert claim.support == "limited_inference" and claim.inference_basis == "x" * 1000
     assert deviations == [{"type": "quote_first_basis_truncated", "count": 1}]
-    payload, _ = quote_first_draft(
-        replace(parsed, answer_lines=("A conclusion",), reasoning=""), ["S1"], spans, "short_answer"
-    )
+    payload, _ = quote_first_draft(replace(parsed, reasoning=""), ["S1"], spans)
     assert payload["answer_claims"][0]["inference_basis"] == "Inferred from the cited passages."
 
 
@@ -174,14 +157,12 @@ def test_general_intersection_and_dropped_lines(spans):
     parsed = parse_quote_first(
         "Answer:\n- 120 adults [S2][S99][S1][S2]\n* No citation\n1. Unsupported [S3]"
     )
-    payload, deviations = quote_first_draft(parsed, ["S1", "S2"], spans, "general")
+    payload, deviations = quote_first_draft(parsed, ["S1", "S2"], spans)
     draft = FullAnswerDraft.model_validate(payload, strict=True)
     assert [c.source_id for c in draft.answer_claims[0].citations] == ["S2", "S1"]
     assert draft.answer_claims[0].text == "120 adults"
     assert deviations == [{"type": "quote_first_line_without_verified_source", "count": 1}]
-    payload, _ = quote_first_draft(
-        replace(parsed, answer_lines=("missing [S99]",)), ["S1"], spans, "general"
-    )
+    payload, _ = quote_first_draft(replace(parsed, answer_lines=("missing [S99]",)), ["S1"], spans)
     assert FullAnswerDraft.model_validate(payload, strict=True).status == "insufficient_evidence"
 
 
@@ -194,37 +175,27 @@ def test_general_intersection_and_dropped_lines(spans):
     ],
 )
 def test_insufficient_drafts(spans, text, ids, kind):
-    payload, deviations = quote_first_draft(parse_quote_first(text), ids, spans, "short_answer")
+    payload, deviations = quote_first_draft(parse_quote_first(text), ids, spans)
     assert FullAnswerDraft.model_validate(payload, strict=True).status == "insufficient_evidence"
     assert deviations == ([{"type": kind, "count": 1}] if kind else [])
 
 
-@pytest.mark.parametrize("language, answer_format", [("fr", "general"), ("en", "multiple_choice")])
-def test_prompt_rejects_unsupported(language, answer_format):
+def test_prompt_rejects_unsupported_language():
     with pytest.raises(ValueError):
-        quote_first_messages("q", language, answer_format, ())
+        quote_first_messages("q", "fr", ())
 
 
 @pytest.mark.parametrize("language", ["en", "zh-Hant"])
-@pytest.mark.parametrize("answer_format", ["general", "short_answer"])
-def test_exact_prompt(language, answer_format):
+def test_exact_prompt(language):
     final = (
-        (
-            'Finish with a final line "Answer: " followed by only the answer, '
-            "as short as possible: a name, number, date, short phrase, one "
-            "sentence, or yes/no."
-        )
-        if answer_format == "short_answer"
-        else (
-            'Finish with "Answer:" followed by a helpful answer written for the user: '
-            "match the depth, length and audience the question asks for "
-            "(a detailed, plain-language "
-            "explanation when asked to explain, one sentence for a short fact); use Markdown lists "
-            "or headings when they help. End every sentence that states what the passages say with "
-            "the IDs of the passages it relies on, for example "
-            '"The method lowers cost by 20% [S12][S15]." You may add brief background explanation '
-            "that is not in the passages; leave those sentences without passage IDs."
-        )
+        'Finish with "Answer:" followed by a helpful answer written for the user: '
+        "match the depth, length and audience the question asks for "
+        "(a detailed, plain-language "
+        "explanation when asked to explain, one sentence for a short fact); use Markdown lists "
+        "or headings when they help. End every sentence that states what the passages say with "
+        "the IDs of the passages it relies on, for example "
+        '"The method lowers cost by 20% [S12][S15]." You may add brief background explanation '
+        "that is not in the passages; leave those sentences without passage IDs."
     )
     lang = "English" if language == "en" else "Traditional Chinese"
     expected = (
@@ -246,25 +217,20 @@ def test_exact_prompt(language, answer_format):
         "keep quoted words exactly as in the passage."
     )
     system, user = quote_first_messages(
-        "q?", language, answer_format, (("S1", " words \n", "Title"), ("S2", "more", None))
+        "q?", language, (("S1", " words \n", "Title"), ("S2", "more", None))
     )
     assert system.content == expected
     assert user.content == "Passages:\n[S1] (Section: Title) words\n\n[S2] more\n\nQuestion: q?"
 
 
-@pytest.mark.parametrize("answer_format", ["general", "short_answer"])
 @pytest.mark.parametrize("fabricated", [False, True])
-def test_workflow(setup, monkeypatch, answer_format, fabricated):
+def test_workflow(setup, monkeypatch, fabricated):
     store, doc_id, blocks, retriever, model, _ = setup
     quote = "made up quotation" if fabricated else "Children were excluded."
     output = (
         f'Evidence:\n[S{blocks[0].ordinal}] "{quote}"\nReasoning: The source states it.\nAnswer: '
     )
-    output += (
-        f"\n- Children were excluded. [S{blocks[0].ordinal}]"
-        if answer_format == "general"
-        else "Children were excluded."
-    )
+    output += f"\n- Children were excluded. [S{blocks[0].ordinal}]"
 
     def generate(messages, response_model):
         model.calls.append((messages, response_model))
@@ -278,17 +244,12 @@ def test_workflow(setup, monkeypatch, answer_format, fabricated):
         retriever,
         model,
         model.config,
-        writer="quote_first",
-        answer_format=answer_format,
     )
     result = workflow.answer_from_context("Who was excluded?", blocks, language="en")
     AnswerResult.model_validate_json(result.model_dump_json(), strict=True)
     assert result.prompt_version == QUOTE_FIRST_PROMPT_VERSION
-    second_look = fabricated and answer_format == "general"
+    second_look = fabricated
     assert len(model.calls) == (2 if second_look else 1)
-    if answer_format == "short_answer":
-        assert result.explanation is None
-        assert result.explanation_sources == ()
     if second_look:
         # The quotation fails, so the passages are read again and the answer says it is unchecked.
         assert result.status == "answered"
@@ -314,7 +275,7 @@ def test_workflow(setup, monkeypatch, answer_format, fabricated):
             for c in claim.citations
         )
     messages = model.calls[0][0]
-    assert messages[0] == quote_first_messages("Who was excluded?", "en", answer_format, ())[0]
+    assert messages[0] == quote_first_messages("Who was excluded?", "en", ())[0]
 
 
 @pytest.mark.parametrize(
@@ -355,7 +316,11 @@ def test_second_look_workflow(setup, monkeypatch, first, second, expected_calls,
 
     monkeypatch.setattr(model, "generate", generate)
     workflow = document_workflow(
-        store, doc_id, retriever, model, model.config, writer="quote_first"
+        store,
+        doc_id,
+        retriever,
+        model,
+        model.config,
     )
     result = workflow.answer_from_context("Who was enrolled?", blocks, language="en")
     assert result.status == expected_status
@@ -365,34 +330,6 @@ def test_second_look_workflow(setup, monkeypatch, first, second, expected_calls,
     )
     if expected_status == "answered" and expected_calls == 2:
         assert any("second reading" in limitation for limitation in result.limitations)
-
-
-@pytest.mark.parametrize(
-    "answer_format, writer", [("short_answer", "quote_first"), ("general", "structured")]
-)
-def test_second_look_does_not_change_other_writers(setup, monkeypatch, answer_format, writer):
-    store, doc_id, blocks, retriever, model, _ = setup
-
-    def generate(messages, response_model):
-        model.calls.append((messages, response_model))
-        if writer == "quote_first":
-            value = "Answer: Unanswerable"
-        else:
-            value = (
-                '{"status":"insufficient_evidence","answer_claims":[],"detail_claims":[],'
-                '"limitations":[]}'
-            )
-            value = response_model.model_validate_json(value)
-        schema = response_model.model_json_schema() if response_model is not None else None
-        return GenerationResult(value, stats(), check_budget(messages, schema, model.config))
-
-    monkeypatch.setattr(model, "generate", generate)
-    workflow = document_workflow(
-        store, doc_id, retriever, model, model.config, writer=writer, answer_format=answer_format
-    )
-    result = workflow.answer_from_context("Who?", blocks, language="en")
-    assert result.status == "insufficient_evidence"
-    assert len(model.calls) == 1
 
 
 def test_second_look_output_limit_keeps_first_result(setup, monkeypatch):
@@ -411,7 +348,11 @@ def test_second_look_output_limit_keeps_first_result(setup, monkeypatch):
 
     monkeypatch.setattr(model, "generate", generate)
     workflow = document_workflow(
-        store, doc_id, retriever, model, model.config, writer="quote_first"
+        store,
+        doc_id,
+        retriever,
+        model,
+        model.config,
     )
     result = workflow.answer_from_context("Who?", blocks, language="en")
     assert result.status == "insufficient_evidence"
@@ -436,22 +377,16 @@ def test_truncated_answer_can_trigger_second_look(setup, monkeypatch):
 
     monkeypatch.setattr(model, "generate", generate)
     workflow = document_workflow(
-        store, doc_id, retriever, model, model.config, writer="quote_first"
+        store,
+        doc_id,
+        retriever,
+        model,
+        model.config,
     )
     result = workflow.answer_from_context("Who?", blocks, language="en")
     assert result.status == "answered"
     assert len(model.calls) == 3
     assert [step["step"] for step in result.writer_steps] == ["truncated", "answer", "second_look"]
-
-
-def test_writer_rejections(setup):
-    store, doc_id, blocks, retriever, model, _ = setup
-    for kwargs in (
-        {"writer": "bad"},
-        {"writer": "quote_first", "answer_format": "multiple_choice"},
-    ):
-        with pytest.raises(ValueError):
-            FullAnswerWorkflow(store, doc_id, retriever, model, model.config, **kwargs)
 
 
 @pytest.mark.parametrize("failure", ["type", "budget", "tokens"])
@@ -472,7 +407,11 @@ def test_generation_contract_guards(setup, monkeypatch, failure):
 
     monkeypatch.setattr(model, "generate", generate)
     workflow = document_workflow(
-        store, doc_id, retriever, model, model.config, writer="quote_first"
+        store,
+        doc_id,
+        retriever,
+        model,
+        model.config,
     )
     with pytest.raises(
         WorkflowError, match="token counts" if failure == "tokens" else "incompatible"
@@ -485,7 +424,11 @@ def test_schema_none_and_group_presentation(setup, monkeypatch):
 
     store, doc_id, blocks, retriever, model, _ = setup
     workflow = document_workflow(
-        store, doc_id, retriever, model, model.config, writer="quote_first"
+        store,
+        doc_id,
+        retriever,
+        model,
+        model.config,
     )
     workflow._section_titles[blocks[0].ordinal] = "Section title"
     received_schemas = []
@@ -515,7 +458,7 @@ def test_general_citations_cap(spans):
     parsed = parse_quote_first(
         "Answer:\n- 120 adults " + "".join(f"[S{i}]" for i in range(10, 0, -1))
     )
-    payload, deviations = quote_first_draft(parsed, list(spans), spans, "general")
+    payload, deviations = quote_first_draft(parsed, list(spans), spans)
     draft = FullAnswerDraft.model_validate(payload, strict=True)
     assert [c.source_id for c in draft.answer_claims[0].citations] == [
         f"S{i}" for i in range(10, 2, -1)
@@ -527,7 +470,7 @@ def test_general_claim_cap_follows_source_filter(spans):
     parsed = parse_quote_first(
         "Answer:\n" + "- Missing [S99]\n" * 6 + "\n".join(f"- Fact {i} [S1]" for i in range(14))
     )
-    payload, deviations = quote_first_draft(parsed, ["S1"], spans, "general")
+    payload, deviations = quote_first_draft(parsed, ["S1"], spans)
     draft = FullAnswerDraft.model_validate(payload, strict=True)
     assert len(draft.answer_claims) == 3
     assert len(draft.detail_claims) == 9
@@ -539,7 +482,7 @@ def test_general_claim_cap_follows_source_filter(spans):
 
 def test_marker_only_line_is_dropped_not_a_validation_failure(spans):
     parsed = parse_quote_first("Answer:\n- [S1]\n- 120 adults [S1]")
-    payload, deviations = quote_first_draft(parsed, ["S1"], spans, "general")
+    payload, deviations = quote_first_draft(parsed, ["S1"], spans)
     draft = FullAnswerDraft.model_validate(payload, strict=True)
     assert [claim.text for claim in draft.answer_claims] == ["120 adults"]
     assert deviations == [{"type": "quote_first_empty_line", "count": 1}]
@@ -583,8 +526,6 @@ def test_output_limit_answers_from_the_verified_quotes(setup, monkeypatch, tail)
         retriever,
         model,
         model.config,
-        writer="quote_first",
-        answer_format="short_answer",
     )
     result = workflow.answer_from_context("Who was excluded?", blocks, language="en")
     assert result.status == "answered" and result.answer == "Children"
@@ -612,7 +553,11 @@ def test_output_limit_without_verified_quotes_still_fails(setup, monkeypatch, ra
 
     monkeypatch.setattr(model, "generate", generate)
     workflow = document_workflow(
-        store, doc_id, retriever, model, model.config, writer="quote_first"
+        store,
+        doc_id,
+        retriever,
+        model,
+        model.config,
     )
     with pytest.raises(OutputValidationError):
         workflow.answer_from_context("Who was excluded?", blocks, language="en")
@@ -638,7 +583,11 @@ def test_second_look_after_the_output_limit_without_verified_quotes(setup, monke
 
     monkeypatch.setattr(model, "generate", generate)
     workflow = document_workflow(
-        store, doc_id, retriever, model, model.config, writer="quote_first"
+        store,
+        doc_id,
+        retriever,
+        model,
+        model.config,
     )
     if not cited:
         with pytest.raises(OutputValidationError):
@@ -661,81 +610,21 @@ def test_second_look_can_be_turned_off(setup, monkeypatch):
 
     monkeypatch.setattr(model, "generate", generate)
     workflow = document_workflow(
-        store, doc_id, retriever, model, model.config, writer="quote_first"
-    )
-    result = workflow.answer_from_context("Who?", blocks, language="en", second_look=False)
-    assert result.status == "insufficient_evidence" and len(model.calls) == 1
-
-
-def test_structured_writer_still_fails_on_output_limit(setup, monkeypatch):
-    from page_cite_rag.generation import OutputValidationError
-
-    store, doc_id, blocks, retriever, model, _ = setup
-    s1 = f"S{blocks[0].ordinal}"
-
-    def generate(messages, response_model):
-        model.calls.append((messages, response_model))
-        raise _output_limit(f'Evidence:\n[{s1}] "Children were excluded."\nReasoning: x', model)
-
-    monkeypatch.setattr(model, "generate", generate)
-    workflow = document_workflow(store, doc_id, retriever, model, model.config)
-    with pytest.raises(OutputValidationError):
-        workflow.answer_from_context("Who was excluded?", blocks, language="en")
-    assert len(model.calls) == 1
-
-
-@pytest.mark.parametrize("answer_format", ["general", "short_answer"])
-@pytest.mark.parametrize("language", ["en", "zh-Hant"])
-def test_revision_v1_matches_default_and_v3_changes_only_instructions(answer_format, language):
-    args = ("Q?", language, answer_format, (("S12", "season three", None),))
-    default = quote_first_messages(*args)
-    assert quote_first_messages(*args, prompt_revision="v1", search_findings=()) == default
-    revised = quote_first_messages(*args, prompt_revision="v3")
-    assert revised[1] == default[1]
-    assert "preserve the passage's wording" not in revised[0].content
-    assert "only when the passages truly lack the required facts" in revised[0].content
-    assert "reasoning has derived the answer from the cited evidence" in revised[0].content
-    with pytest.raises(ValueError):
-        quote_first_messages(*args, prompt_revision="v2")
-
-
-@pytest.mark.parametrize("writer", ["quote_first", "structured"])
-def test_v3_workflow_version_and_factory(setup, monkeypatch, writer):
-    from page_cite_rag.quote_first import QUOTE_FIRST_V3_PROMPT_VERSION
-
-    store, doc_id, blocks, retriever, model, _ = setup
-    workflow = document_workflow(
         store,
         doc_id,
         retriever,
         model,
         model.config,
-        writer=writer,
-        quote_first_revision="v3",
     )
-    if writer == "quote_first":
+    result = workflow.answer_from_context("Who?", blocks, language="en", second_look=False)
+    assert result.status == "insufficient_evidence" and len(model.calls) == 1
 
-        def generate(messages, response_model):
-            model.calls.append((messages, response_model))
-            assert response_model is None
-            output = (
-                f'Evidence:\n[S{blocks[0].ordinal}] "Children were excluded."\n'
-                f"Reasoning: The passage states it.\nAnswer:\n"
-                f"- Children were excluded. [S{blocks[0].ordinal}]"
-            )
-            return GenerationResult(output, stats(), check_budget(messages, None, model.config))
 
-        monkeypatch.setattr(model, "generate", generate)
-        result = workflow.answer_from_context("Who was excluded?", blocks, language="en")
-        assert result.prompt_version == QUOTE_FIRST_V3_PROMPT_VERSION
-        AnswerResult.model_validate_json(result.model_dump_json(), strict=True)
-        assert "reasoning has derived the answer" in model.calls[-1][0][0].content
-    else:
-        baseline = document_workflow(store, doc_id, retriever, model, model.config)
-        assert workflow.prompt_version == baseline.prompt_version
-        assert workflow._messages_with_context_groups(
-            "Q", "en", "ask", blocks, None, ()
-        ) == baseline._messages_with_context_groups("Q", "en", "ask", blocks, None, ())
+@pytest.mark.parametrize("language", ["en", "zh-Hant"])
+def test_default_prompt_is_stable(language):
+    args = ("Q?", language, (("S12", "season three", None),))
+    default = quote_first_messages(*args)
+    assert quote_first_messages(*args, search_findings=()) == default
 
 
 def test_general_sentence_units_preserve_markers_and_markdown():
@@ -777,9 +666,7 @@ def test_general_explanation_keeps_background_and_verified_numbering(setup, monk
         return GenerationResult(output, stats(), check_budget(messages, None, model.config))
 
     monkeypatch.setattr(model, "generate", generate)
-    workflow = document_workflow(
-        store, doc_id, retriever, model, model.config, writer="quote_first", neighbor_blocks=1
-    )
+    workflow = document_workflow(store, doc_id, retriever, model, model.config, neighbor_blocks=1)
     result = (
         workflow.explain(blocks[0].block_id, language="en")
         if mode == "explain"
@@ -799,25 +686,10 @@ def test_general_explanation_keeps_background_and_verified_numbering(setup, monk
     AnswerResult.model_validate_json(result.model_dump_json(), strict=True)
 
 
-def test_short_answer_retains_legacy_line_selection():
-    parsed = parse_quote_first(
-        "Answer: Inline fact. Next fact. [S1]\n- First. Second. [S1]\n"
-        "Unbulleted continuation.\n- Third [S1]",
-        "short_answer",
-    )
-    assert parsed.answer_lines == ("First. Second. [S1]", "Third [S1]")
-
-
 def test_prompt_versions_and_adaptive_general_only():
-    from page_cite_rag.quote_first import QUOTE_FIRST_V3_PROMPT_VERSION
-
     assert QUOTE_FIRST_PROMPT_VERSION == "quote-first-answer/v4"
-    assert QUOTE_FIRST_V3_PROMPT_VERSION == "quote-first-answer/v4-no-refusal"
-    for revision in ("v1", "v3"):
-        general = quote_first_messages("q", "en", "general", (), prompt_revision=revision)[0]
-        short = quote_first_messages("q", "en", "short_answer", (), prompt_revision=revision)[0]
-        assert "match the depth, length and audience" in general.content
-        assert "match the depth, length and audience" not in short.content
+    general = quote_first_messages("q", "en", ())[0]
+    assert "match the depth, length and audience" in general.content
 
 
 @pytest.mark.parametrize("heading", ["Answer:", "**Answer:**", "**Answer**:"])
@@ -836,7 +708,11 @@ def test_general_uncited_answer_with_verified_evidence_is_attributed(setup, monk
 
     monkeypatch.setattr(model, "generate", generate)
     workflow = document_workflow(
-        store, doc_id, retriever, model, model.config, writer="quote_first"
+        store,
+        doc_id,
+        retriever,
+        model,
+        model.config,
     )
     result = workflow.answer_from_context("Explain", blocks, language="en")
     # A conclusion written without IDs is kept, cited to the verified quote, as inference.
@@ -859,9 +735,9 @@ def test_uncited_derived_answer_is_attributed_to_verified_evidence(spans):
     from page_cite_rag.quote_first import attribute_uncited_answer
 
     parse = parse_quote_first(_natural("The trial had 120 adult participants."))
-    attributed, deviations = attribute_uncited_answer(parse, ["S1", "S2"], "general")
+    attributed, deviations = attribute_uncited_answer(parse, ["S1", "S2"])
     assert deviations == [{"type": "quote_first_uncited_answer_attributed", "count": 1}]
-    draft, _ = quote_first_draft(attributed, ["S1", "S2"], spans, "general")
+    draft, _ = quote_first_draft(attributed, ["S1", "S2"], spans)
     assert draft["status"] == "answered"
     claim = draft["answer_claims"][0]
     assert [c["source_id"] for c in claim["citations"]] == ["S1", "S2"]
@@ -881,7 +757,7 @@ def test_marker_after_a_lead_in_line_stays_on_that_line(items):
         "Reasoning: The models are a linear SVM and a CNN [S1].\n"
         f"Answer:\nThe models are:  \n{items}"
     )
-    attributed, _ = attribute_uncited_answer(parse, ["S1"], "general")
+    attributed, _ = attribute_uncited_answer(parse, ["S1"])
     first, second = items.split("\n")
     assert attributed.answer_text == f"The models are: [S1]  \n{first} [S1]\n{second} [S1]"
     # The list number used to be split off as a claim of its own ("1.").
@@ -903,7 +779,7 @@ def test_longer_uncited_answer_cites_each_sentence_to_what_it_restates():
         "Answer:\nThe trial enrolled 120 adults. Only 8 percent dropped out. "
         "它在三個資料集上都優於基線。Overall the design seems sound."
     )
-    attributed, deviations = attribute_uncited_answer(parse, ["S1", "S2", "S3"], "general")
+    attributed, deviations = attribute_uncited_answer(parse, ["S1", "S2", "S3"])
     assert attributed.answer_lines == (
         "The trial enrolled 120 adults. [S1]",
         "Only 8 percent dropped out. [S2]",
@@ -923,13 +799,11 @@ def test_cited_answer_keeps_uncited_background_and_unanswerable_is_untouched(spa
     cited = parse_quote_first(
         _natural("The trial enrolled 120 adults [S1]. Trials like this are common.")
     )
-    assert attribute_uncited_answer(cited, ["S1"], "general") == (cited, [])
+    assert attribute_uncited_answer(cited, ["S1"]) == (cited, [])
     refused = parse_quote_first(_natural("Unanswerable"))
-    assert attribute_uncited_answer(refused, ["S1"], "general") == (refused, [])
+    assert attribute_uncited_answer(refused, ["S1"]) == (refused, [])
     no_evidence = parse_quote_first(_natural("Some conclusion."))
-    assert attribute_uncited_answer(no_evidence, [], "general") == (no_evidence, [])
-    short = parse_quote_first(_natural("120"), "short_answer")
-    assert attribute_uncited_answer(short, ["S1"], "short_answer") == (short, [])
+    assert attribute_uncited_answer(no_evidence, []) == (no_evidence, [])
 
 
 def test_abbreviation_periods_do_not_split_answer_sentences():
@@ -977,7 +851,11 @@ def test_id_repair_leaves_known_ambiguous_and_missing_quotes_alone(spans):
 def test_workflow_keeps_an_answer_whose_quote_id_was_mistyped(setup, monkeypatch):
     store, doc_id, blocks, retriever, model, _ = setup
     workflow = document_workflow(
-        store, doc_id, retriever, model, model.config, writer="quote_first"
+        store,
+        doc_id,
+        retriever,
+        model,
+        model.config,
     )
 
     def generate(messages, response_model):
@@ -1069,7 +947,11 @@ def test_quote_under_another_passages_id_is_moved_to_that_passage():
 def test_workflow_answers_when_the_only_quote_was_retyped(setup, monkeypatch):
     store, doc_id, blocks, retriever, model, _ = setup
     workflow = document_workflow(
-        store, doc_id, retriever, model, model.config, writer="quote_first"
+        store,
+        doc_id,
+        retriever,
+        model,
+        model.config,
     )
 
     def generate(messages, response_model):
@@ -1131,7 +1013,11 @@ def test_retry_after_the_output_limit_sees_the_passage_of_a_retyped_quote(setup,
 
     monkeypatch.setattr(model, "generate", generate)
     workflow = document_workflow(
-        store, doc_id, retriever, model, model.config, writer="quote_first"
+        store,
+        doc_id,
+        retriever,
+        model,
+        model.config,
     )
     result = workflow.answer_from_context("When was it significant?", blocks, language="en")
     assert result.status == "answered"

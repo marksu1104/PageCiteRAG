@@ -45,8 +45,6 @@ def setup(tmp_path, monkeypatch):
         retriever,
         model,
         model.config,
-        writer="quote_first",
-        answer_format="short_answer",
     )
     checks = []
     client = SimpleNamespace(
@@ -217,7 +215,11 @@ def test_eight_searches_no_ninth_and_all_passages(setup, tmp_path, monkeypatch):
     blocks = store.get_blocks(prepared.document.document_id)
     retriever = helpers.FakeRetriever(prepared.document.document_id, blocks)
     workflow = FullAnswerWorkflow(
-        store, prepared.document.document_id, retriever, model, model.config, writer="quote_first"
+        store,
+        prepared.document.document_id,
+        retriever,
+        model,
+        model.config,
     )
     batches = iter([blocks[i : i + 5] for i in range(0, 45, 5)])
     retriever.change = lambda result: result.model_copy(
@@ -402,23 +404,14 @@ def test_invalid_search_steps(setup, steps):
     assert not model.calls
 
 
-def test_structured_rejects_hints_and_agent(setup):
-    workflow, client, blocks, _, _, _ = setup
-    workflow.writer = "structured"
-    with pytest.raises(ValueError):
-        workflow.answer_from_context("Question?", blocks, search_steps=["entity relation"])
-    with pytest.raises(ValueError):
-        run_evidence_agent(workflow, client, "Question?", language="en")
-
-
 def test_empty_steps_preserve_messages(setup):
     workflow, _, blocks, _, model, _ = setup
     workflow.answer_from_context("Who was excluded?", blocks, language="en", search_steps=())
     first = model.calls[-1][0]
     workflow.answer_from_context("Who was excluded?", blocks, language="en")
     assert model.calls[-1][0] == first
-    assert quote_first_messages("Q", "en", "general", ()) == quote_first_messages(
-        "Q", "en", "general", (), search_steps=()
+    assert quote_first_messages("Q", "en", ()) == quote_first_messages(
+        "Q", "en", (), search_steps=()
     )
     assert first[1].content.endswith("\n\nQuestion: Who was excluded?")
     assert "Search steps" not in first[1].content

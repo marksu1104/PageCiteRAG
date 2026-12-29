@@ -11,12 +11,11 @@ import hashlib
 import json
 import re
 from bisect import bisect_right
-from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Literal, Sequence
+from typing import Sequence
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from page_cite_rag.citations import (
     AnswerDraft,
@@ -66,26 +65,6 @@ class SpanAnswerDraft(AnswerDraft):
     """Same answer bounds/status, but no model-proposed quote or source metadata."""
 
     claims: tuple[SpanClaimDraft, ...] = Field(default=(), max_length=12)
-
-
-class SingleAnswerSpanDraft(SpanAnswerDraft):
-    """One complete answer claim, with citations selected from supplied source spans."""
-
-    claims: tuple[SpanClaimDraft, ...] = Field(default=(), max_length=1)
-
-
-class SplitSpanAnswerDraft(SpanAnswerDraft):
-    """Direct answer claims and optional cited explanation, never an unchecked answer."""
-
-    explanation_claims: tuple[SpanClaimDraft, ...] = Field(default=(), max_length=8)
-
-    @model_validator(mode="after")
-    def validate_explanation(self) -> SplitSpanAnswerDraft:
-        if self.status == "insufficient_evidence" and self.explanation_claims:
-            raise ValueError("insufficient-evidence output must not contain explanation claims")
-        if len(self.claims) + len(self.explanation_claims) > 12:
-            raise ValueError("answer and explanation together are limited to12 claims")
-        return self
 
 
 @dataclass(frozen=True)
@@ -142,64 +121,6 @@ def source_spans(blocks: Sequence[Block]) -> tuple[SourceSpan, ...]:
     if len({span.span_id for span in spans}) != len(spans):
         raise CitationError("source span identities collide")
     return tuple(spans)
-
-
-def provided_span_answer_model(
-    blocks: Sequence[Block], answer_model: type[SpanAnswerDraft] = SpanAnswerDraft
-) -> type[SpanAnswerDraft]:
-    """Use Pydantic's model factory to bind citation choices to this request only.
-
-    Literal emits JSON Schema enum (const for a singleton), used by the backend's
-    existing constrained decoder. No global mutation, unbounded cache, quote repair
-    or semantic guarantee. Inherited bounds/validators and provenance checks remain.
-    Empty context admits no claims; workflows do not generate without evidence.
-    """
-    return _provided_span_model(blocks, answer_model)
-
-
-def provided_single_answer_model(blocks: Sequence[Block]) -> type[SingleAnswerSpanDraft]:
-    """Bind a single-answer response schema to only this request's source spans."""
-    return _provided_span_model(blocks, SingleAnswerSpanDraft)
-
-
-def provided_split_span_answer_model(blocks: Sequence[Block]) -> type[SplitSpanAnswerDraft]:
-    """Both output partitions use exactly the same request-scoped citation choices."""
-    return _provided_span_model(blocks, SplitSpanAnswerDraft)
-
-
-def _provided_span_model(blocks, answer_model):
-    ids = tuple(span.span_id for span in source_spans(blocks))
-    fields = (
-        ("claims", "explanation_claims") if answer_model is SplitSpanAnswerDraft else ("claims",)
-    )
-    name = f"Provided{answer_model.__name__}"
-    if not ids:
-        return create_model(
-            name,
-            __base__=answer_model,
-            **{
-                field: (tuple[SpanClaimDraft, ...], Field(default=(), max_length=0))
-                for field in fields
-            },
-        )
-    citation = create_model(
-        "ProvidedSpanCitationDraft",
-        __base__=SpanCitationDraft,
-        span_id=(Literal[ids], ...),
-    )
-    claim = create_model(
-        "ProvidedSpanClaimDraft",
-        __base__=SpanClaimDraft,
-        citations=(tuple[citation, ...], deepcopy(SpanClaimDraft.model_fields["citations"])),
-    )
-    return create_model(
-        name,
-        __base__=answer_model,
-        **{
-            field: (tuple[claim, ...], deepcopy(answer_model.model_fields[field]))
-            for field in fields
-        },
-    )
 
 
 def validate_span_claims(
