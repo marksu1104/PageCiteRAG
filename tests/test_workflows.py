@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 from pydantic import ValidationError
 
+from page_cite_rag import workflows
 from page_cite_rag.citations import AnswerDraft, CitationDraft, ClaimDraft
 from page_cite_rag.generation import (
     ContextBudgetError,
@@ -291,6 +292,24 @@ def test_budget_admits_whole_blocks_and_reports_omitted_candidates(setup):
     assert result.omitted_block_ids == tuple(block.block_id for block in blocks[1:])
     assert json.loads(model.calls[0][0][1].content)["evidence"][0]["text"] == blocks[0].text
     assert any("omitted" in item for item in result.limitations)
+
+
+def test_blocks_that_all_fit_are_counted_once_with_the_same_prompt(setup, monkeypatch):
+    _, _, blocks, _, _, workflow = setup
+    at_once = workflow._context("What happened?", "en", "local", blocks, None)
+    counted = []
+    count = workflows.budget_for_model
+    monkeypatch.setattr(
+        workflows, "budget_for_model", lambda *args: counted.append(args) or count(*args)
+    )
+    workflow._context("What happened?", "en", "local", blocks, None)
+    assert len(counted) == 2  # the empty prompt and the full one, not one per block
+
+    def too_long(*args):
+        raise ContextBudgetError("skip the shortcut")
+
+    monkeypatch.setattr(workflow, "_with_all", too_long)
+    assert workflow._context("What happened?", "en", "local", blocks, None) == at_once
 
 
 def test_overlong_first_block_does_not_prevent_later_small_block_admission(setup):

@@ -768,6 +768,21 @@ class AnswerWorkflow:
     def _output_draft(self, value, blocks):
         return value, ()
 
+    def _with_all(
+        self,
+        question: str,
+        language: Language,
+        mode: Mode,
+        blocks: tuple[Block, ...],
+        requested_block_id: str | None = None,
+    ) -> tuple[tuple[ChatMessage, ...], PromptBudget]:
+        """The prompt holding every block, counted once; ContextBudgetError if it is too long."""
+        messages = self._messages_with_context_groups(
+            question, language, mode, blocks, requested_block_id, ()
+        )
+        schema = self._request_schema(blocks)
+        return messages, budget_for_model(self._model, messages, schema, self._budget_config)
+
     def _context(
         self,
         question: str,
@@ -833,6 +848,16 @@ class AnswerWorkflow:
             )
             return tuple(selected), ordered_omitted, messages, budget
 
+        # Adding blocks one at a time recounts the whole prompt for each; usually they all fit.
+        if blocks:
+            try:
+                return (
+                    tuple(blocks),
+                    (),
+                    *self._with_all(question, language, mode, tuple(blocks), requested_block_id),
+                )
+            except ContextBudgetError:
+                pass
         omitted = []
         for block in blocks:
             candidate_messages = self._messages_with_context_groups(

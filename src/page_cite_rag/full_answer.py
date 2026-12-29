@@ -312,10 +312,10 @@ class FullAnswerWorkflow(AnswerWorkflow):
         if sum(len(block.text) for block in blocks) > 32 * self._budget_config.num_ctx:
             return False
         try:
-            selected, omitted, _, _ = self._context(question, language, "ask", blocks, None)
+            self._with_all(question, language, "ask", tuple(blocks))
         except ContextBudgetError:
             return False
-        return not omitted and len(selected) == len(blocks)
+        return True
 
     def answer_from_context(
         self,
